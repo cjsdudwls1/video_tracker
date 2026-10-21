@@ -1,0 +1,13 @@
+# BoT-SORT tuned for a fixed (tripod) camera, analysis at ~10 fps.
+tracker_type: botsort
+track_high_thresh: 0.3
+track_low_thresh: 0.1
+new_track_thresh: 0.4
+track_buffer: 30        # ~3 s at 10 fps analysis rate
+match_thresh: 0.8
+fuse_score: True
+gmc_method: none        # camera is static -> no global motion compensation
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: False        # appearance re-id is done offline in vt/identity.py
+model: auto
