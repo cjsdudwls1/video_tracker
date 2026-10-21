@@ -36,6 +36,7 @@ def main():
 
     ctx = pipeline.prepare(a.video, a.out, model=a.model, analysis_fps=a.analysis_fps)
     gal = pipeline.id_gallery(ctx, os.path.join(ctx.out_dir, "ids.jpg"))
+    pipeline.id_timeline(ctx, os.path.join(ctx.out_dir, "ids_timeline.jpg"))
     print(f"identities ({gal}):")
     for i in ctx.identities:
         if i.presence >= 0.03:
@@ -58,6 +59,9 @@ def main():
         m = evaluate(plan, ctx.info.fps)
         summary["outputs"][asp] = dict(json=path, output=cj["output"], metrics=m)
         print(f"[{asp}] -> {path}  out={plan['out_w']}x{plan['out_h']}  {m}")
+        if m["infeasible_pct"] > 5:
+            print(f"   WARNING: targets don't fit a {asp} crop {m['infeasible_pct']}% of the time -> "
+                  f"parts will be cut. Follow fewer people (--targets) or use another aspect.")
         if m["res_limited_pct"] > 50:
             print(f"   note: resolution floor active {m['res_limited_pct']}% of the time "
                   f"(source too small for tighter framing at max_upscale={a.max_upscale})")

@@ -169,3 +169,51 @@ def id_gallery(ctx: Context, path: str, at_t: float | None = None):
         img = np.concatenate([img, pad], 0)
     cv2.imwrite(path, img)
     return path
+
+
+def id_timeline(ctx: Context, path: str, every_s: float = 2.0, th: int = 110):
+    """One row per identity, a thumbnail every `every_s` seconds -> spot ID swaps at a glance
+    (a row that changes person = swap; use --reassign or --targets per segment to fix)."""
+    d, ident, fps = ctx.dets, ctx.ident, ctx.info.fps
+    ids = [i for i in ctx.identities if i.presence >= 0.1]
+    times = np.arange(0, ctx.info.duration, every_s)
+    sf = d["sample_frames"]
+    need = {}
+    for ti in times:
+        f = int(sf[np.argmin(np.abs(sf / fps - ti))])
+        need[f] = ti
+    cap = cv2.VideoCapture(ctx.info.path)
+    frames = {}
+    for f in sorted(need):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, f)
+        ok, fr = cap.read()
+        if ok:
+            frames[f] = fr
+    cap.release()
+    tw = int(th * 0.55)
+    rows = []
+    for i in ids:
+        cells = []
+        for f in sorted(need):
+            cell = np.full((th, tw, 3), 30, np.uint8)
+            r = np.where((d["frame"] == f) & (ident == i.id))[0]
+            if len(r) and f in frames:
+                x1, y1, x2, y2 = d["box"][r[0]].astype(int)
+                c = frames[f][max(0, y1):y2, max(0, x1):x2]
+                if c.size:
+                    s = min(th / c.shape[0], tw / c.shape[1])
+                    c = cv2.resize(c, (max(1, int(c.shape[1] * s)), max(1, int(c.shape[0] * s))))
+                    cell[:c.shape[0], :c.shape[1]] = c
+            cv2.rectangle(cell, (0, 0), (tw - 1, th - 1), color(i.id), 2)
+            cells.append(cell)
+        lab = np.full((th, 50, 3), 0, np.uint8)
+        cv2.putText(lab, f"#{i.id}", (2, th // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.7, color(i.id), 2)
+        rows.append(np.concatenate([lab] + cells, 1))
+    hdr = np.zeros((22, rows[0].shape[1], 3), np.uint8)
+    for k, f in enumerate(sorted(need)):
+        if k % 2 == 0:
+            cv2.putText(hdr, f"{need[f]:.0f}s", (50 + k * tw + 2, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (255, 255, 255), 1)
+    img = np.concatenate([hdr] + rows, 0)
+    cv2.imwrite(path, img)
+    return path

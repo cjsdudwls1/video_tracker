@@ -23,7 +23,7 @@ class Preset:
     base_margin: float      # crop height / subject height at rest (bigger = wider shot)
     travel_zoom: float      # zoom-out per (subject-height/s) of travel
     punch_amp: float        # max zoom-in fraction on a punch (0.15 = crop 15% smaller)
-    punch_gate: float       # min beat_strength x energy score to fire a punch
+    punch_gate: float       # punch only on beats above this quantile of beat_strength x energy
     refractory: float       # min seconds between punches
     decay: float            # punch decay time constant (s)
     tilt_deg: float         # max dutch tilt on punches
@@ -31,9 +31,9 @@ class Preset:
 
 
 PRESETS = {
-    "calm": Preset("calm", 1.45, 0.20, 0.0, 9.9, 9.9, 0.4, 0.0, 1.0),
-    "normal": Preset("normal", 1.30, 0.30, 0.10, 0.45, 0.9, 0.32, 0.0, 0.6),
-    "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.30, 0.45, 0.24, 3.0, 0.45),
+    "calm": Preset("calm", 1.45, 0.20, 0.0, 1.0, 99, 0.4, 0.0, 1.0),
+    "normal": Preset("normal", 1.30, 0.30, 0.10, 0.70, 1.6, 0.32, 0.0, 0.6),
+    "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.45, 0.8, 0.24, 3.0, 0.45),
 }
 
 MIN_MARGIN_V = 1.06     # subject must fit with >= 3% headroom/footroom
@@ -75,10 +75,12 @@ def punch_envelope(t, beats, energy_t, energy_n, p: Preset):
     last = -1e9
     sign = 1.0
     attack = 0.07
-    for bt, bs in zip(beats["times"], beats["strength"]):
-        e = float(np.interp(bt, energy_t, energy_n))
-        score = bs * (0.4 + 0.6 * min(e, 1.2))
-        if score < p.punch_gate or bt - last < p.refractory:
+    scores = [bs * (0.4 + 0.6 * min(float(np.interp(bt, energy_t, energy_n)), 1.2))
+              for bt, bs in zip(beats["times"], beats["strength"])]
+    # relative gate: loudness / energy levels differ a lot between videos
+    gate = float(np.quantile(scores, p.punch_gate))
+    for bt, score in zip(beats["times"], scores):
+        if score < gate or bt - last < p.refractory:
             continue
         last = bt
         amp = min(1.0, score)
@@ -156,16 +158,23 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     # corridor: subject inside crop (with min margin) AND crop inside frame
     padx = 0.025 * w      # < (MIN_MARGIN_H-1)/2, so the corridor is feasible whenever h >= h_need
     pady = 0.015 * h
-    lo_x = np.maximum(box[:, 2] + padx - w / 2, w / 2)
-    hi_x = np.minimum(box[:, 0] - padx + w / 2, W - w / 2)
-    lo_y = np.maximum(box[:, 3] + pady - h / 2, h / 2)
-    hi_y = np.minimum(box[:, 1] - pady + h / 2, H - h / 2)
-    # where the subject can't fit (too wide) fall back to "centre it, stay in frame"
-    for lo_, hi_, c_, size, full in ((lo_x, hi_x, bx, w, W), (lo_y, hi_y, by, h, H)):
-        bad = lo_ > hi_
-        c_cl = np.clip(c_, size / 2, full - size / 2)
-        lo_[bad] = c_cl[bad]
-        hi_[bad] = c_cl[bad]
+    # (bounds are clipped into the frame range first, so a subject touching the frame edge is
+    #  still "feasible" - only a subject wider/taller than the crop is not)
+    lo_x = np.clip(box[:, 2] + padx - w / 2, w / 2, W - w / 2)
+    hi_x = np.clip(box[:, 0] - padx + w / 2, w / 2, W - w / 2)
+    lo_y = np.clip(box[:, 3] + pady - h / 2, h / 2, H - h / 2)
+    hi_y = np.clip(box[:, 1] - pady + h / 2, h / 2, H - h / 2)
+    # Where the subject can't fit even in the widest crop (3 people in 9:16 from landscape, a body
+    # taller than a 4:3 crop from portrait) there is no corridor: keep the crop in frame, aim at the
+    # union centre horizontally and at the *head* vertically (cut feet rather than faces), and let
+    # the smoother work freely instead of pinning the path (pinning = shake).
+    tx = bx.copy()
+    ty = by.copy()
+    bad_x = lo_x > hi_x
+    bad_y = lo_y > hi_y
+    ty[bad_y] = box[bad_y, 1] - 0.04 * h[bad_y] + h[bad_y] / 2
+    lo_x[bad_x], hi_x[bad_x] = w[bad_x] / 2, W - w[bad_x] / 2
+    lo_y[bad_y], hi_y[bad_y] = h[bad_y] / 2, H - h[bad_y] / 2
     for ts in switch_times:                          # let the camera travel to a re-assigned target
         m = (t >= ts) & (t < ts + 0.8)
         lo_x[m], hi_x[m] = w[m] / 2, W - w[m] / 2
@@ -173,11 +182,11 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
 
     kw = smooth_kw or {}
     if method == "l1":
-        cx = smooth("l1", bx / H, fps, lo_x / H, hi_x / H, **kw) * H
-        cy = smooth("l1", by / H, fps, lo_y / H, hi_y / H, **kw) * H
+        cx = smooth("l1", tx / H, fps, lo_x / H, hi_x / H, **kw) * H
+        cy = smooth("l1", ty / H, fps, lo_y / H, hi_y / H, **kw) * H
     else:
-        cx = smooth(method, bx / H, fps, **kw) * H
-        cy = smooth(method, by / H, fps, **kw) * H
+        cx = smooth(method, tx / H, fps, **kw) * H
+        cy = smooth(method, ty / H, fps, **kw) * H
     cx = np.clip(cx, w / 2, W - w / 2)
     cy = np.clip(cy, h / 2, H - h / 2)
 
@@ -192,6 +201,6 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     return dict(
         t=t, cx=cx, cy=cy, w=w, h=h, angle=angle, out_w=ow, out_h=oh,
         subject=box, h_need=h_need, h_min_res=h_min_res, h_max=h_max, punches=punches,
-        res_limited=float(np.mean(h <= h_min_res + 1)), frame_limited=float(np.mean(h >= h_max - 1)),
+        res_limited=float(np.mean(h <= h_min_res + 1)), infeasible=float(np.mean(bad_x | bad_y)), frame_limited=float(np.mean(h >= h_max - 1)),
         preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale,
     )

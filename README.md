@@ -1,0 +1,88 @@
+# video_tracker — 댄스 영상 자동 리프레이밍 (프로토타입)
+
+고정 카메라로 찍은 연습 영상을 9:16 / 4:3 가상 카메라로 자동 크롭.
+**분석(영상 → 크롭 키프레임 JSON)** 과 **렌더(JSON → 영상)** 가 완전히 분리돼 있음
+(최종 구조: 서버가 720p 프록시로 분석 → 폰이 4K 원본에 JSON 적용).
+
+## 설치
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu   # GPU면 CUDA 휠
+.venv/bin/pip install -r requirements.txt
+mkdir -p models && cd models && for m in yolo11s-pose.pt yolo11n-pose.pt; do
+  curl -LO https://github.com/ultralytics/assets/releases/download/v8.3.0/$m; done
+```
+ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
+
+## 사용법
+
+```bash
+# 1) 솔로/2인: 자동 모드 (주 댄서 자동 선택, 뒤에 앉은 사람 등은 제외)
+.venv/bin/python analyze.py samples/duo.mp4
+.venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_normal_l1.json
+
+# 2) 단체: ID 확인 후 지정 모드
+.venv/bin/python analyze.py samples/group3_a.mp4 --list-ids    # out/group3_a/ids.jpg 보고 번호 고르기
+.venv/bin/python analyze.py samples/group3_a.mp4 --targets 2
+#    추적이 틀린 구간 수동 수정: 31.5초부터는 #3을 따라감
+.venv/bin/python analyze.py samples/group3_a.mp4 --targets 2 --reassign 31.5=3
+
+# 3) 튜닝용 디버그 영상 (원본+bbox/ID/크롭박스 | 결과)
+.venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_normal_l1.json --debug
+```
+
+주요 옵션 (`analyze.py`)
+
+| 옵션 | 기본값 | 의미 |
+|---|---|---|
+| `--aspect` | `9:16 4:3` | 출력 비율 (여러 개 가능, 비율별 JSON 생성) |
+| `--preset` | `normal` | `calm` / `normal` / `dynamic` (줌 펀치·틸트 강도) |
+| `--smooth` | `l1` | `raw` `ema` `one_euro` `kalman` `deadzone` `l1` |
+| `--max-upscale` | `1.0` | 크롭이 출력보다 최대 몇 배 작아도 되는지. 1.0 = 업스케일 금지 (4K 원본용 정책). 1080p 원본은 1.0이면 줌 여지가 없음 → 아래 참고 |
+| `--analysis-fps` | `10` | 포즈 분석 샘플링 fps |
+| `--model` | `yolo11s-pose.pt` | `yolo11n-pose.pt`는 3배 빠르고 약간 부정확 |
+
+탐지 결과는 `out/<영상>/dets.npz` 에 캐시되므로 프리셋/스무딩/타겟만 바꿔서 다시 돌리는 건 몇 초면 끝남.
+
+## 출력물 (`out/<영상>/`)
+
+- `crop_<비율>_<프리셋>_<스무딩>.json` — 렌더러 입력 (아래 형식)
+- `ids.jpg` — 대상 고르기용: ID를 표시한 프레임 + 사람별 썸네일
+- `ids_timeline.jpg` — ID별로 2초마다 썸네일. 한 줄 안에서 사람이 바뀌면 ID 스위칭 → `--reassign`으로 수정
+- `analysis.json` — ID 목록, 재식별 리포트, 지표
+- `*_debug.mp4` — 디버그 영상
+
+### 크롭 JSON 형식
+
+```json
+{
+  "version": 1,
+  "source": {"width": 1080, "height": 1920, "fps": 29.98, "fps_str": "127500/4253", "n_frames": 850, ...},
+  "aspect": "9:16",
+  "output": {"width": 1080, "height": 1920},
+  "params": {"preset": {...}, "smoothing": "l1", "max_upscale": 1.0, "targets": [1, 2]},
+  "beats": {"tempo": 107.7, "punches": [{"t": 3.41, "score": 0.93}, ...]},
+  "frames": [{"t": 0.0, "cx": 0.5123, "cy": 0.4581, "w": 0.6012, "h": 0.6012, "angle": 0.0}, ...]
+}
+```
+`cx, w`는 원본 표시 너비, `cy, h`는 표시 높이 기준 **정규화 좌표** (회전 메타데이터 적용 후).
+그래서 720p 프록시로 분석하고 4K 원본에 그대로 적용 가능. `angle`은 도 단위.
+프레임마다 1개 (원본 fps). 나중에 VLLO식 키프레임 UI가 필요하면 여기서 희소 키프레임을 뽑으면 됨.
+
+## 구조
+
+```
+analyze.py / render.py        CLI
+vt/video.py                   probe(회전 반영), 프레임/오디오 IO
+vt/detect.py                  YOLO11-pose + BoT-SORT (고정 카메라 설정) → dets.npz
+vt/appearance.py              옷 색 HSV 히스토그램 (머리/상체/하체), 가림 비율
+vt/identity.py                오프라인 재식별: 영상별 임계값 보정 → 스왑 분리 → tracklet 스티칭
+vt/signals.py                 대상 union box, 포즈 에너지, 이동량, librosa 비트
+vt/smoothing.py               스무더 6종 (L1 최적 경로 = LP)
+vt/camera.py                  줌 계획 (수용 제약, 해상도 하한, 비트 펀치, 틸트) + 위치 경로
+vt/render.py                  warpAffine 1회 리샘플 + ffmpeg 인코딩 (오디오 복사)
+vt/debug.py                   디버그 오버레이
+experiments/                  비교 실험 (compare.py → results/metrics.csv, mosaic.py, render_all.sh)
+results/REPORT.md             실험 결과
+```

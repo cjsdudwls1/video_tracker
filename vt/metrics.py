@@ -39,4 +39,5 @@ def evaluate(plan: dict, fps: float) -> dict:
                     round(float(np.percentile(h, 95) / plan["h_max"]), 3)],
         res_limited_pct=round(plan["res_limited"] * 100, 1),
         n_punches=len(plan["punches"]),
+        infeasible_pct=round(plan["infeasible"] * 100, 1),   # subject can't fit any crop (physics)
     )
