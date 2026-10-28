@@ -4,6 +4,25 @@
 **분석(영상 → 크롭 키프레임 JSON)** 과 **렌더(JSON → 영상)** 가 완전히 분리돼 있음
 (최종 구조: 서버가 720p 프록시로 분석 → 폰이 4K 원본에 JSON 적용).
 
+## 웹 편집기 (폰 브라우저, VLLO식)
+
+업로드 → 자동 분석 → 초안 3개 중 선택 → 타임라인에서 키프레임/효과 직접 수정 → 내보내기.
+배포는 [DEPLOY.md](DEPLOY.md) (Docker, CPU 서버 하나).
+
+```bash
+.venv/bin/pip install -r requirements.txt
+VT_PASSWORD=비밀번호 .venv/bin/uvicorn webapp.server:app --host 0.0.0.0 --port 8000
+```
+
+- 미리보기 화면: 드래그 = 위치, 두 손가락 = 줌 → 손을 떼면 현재 시점에 키프레임(◆, 파란색 = 직접 고친 것)
+- 타임라인: 가운데 흰 선이 현재 시점, 노란 눈금 = 비트(진할수록 센 박자), ★ = 넣은 효과
+- 효과 탭: 가장 가까운 비트에 펀치/틸트/둘 다, 세기 약·중·강 또는 비트 등급대로. "이 구간 센 비트에 모두"
+- 초안 탭: 움직임 적게/보통/많이, 기본 줌, 따라갈 사람 → 다시 만들기 (효과는 유지)
+- 9:16 / 4:3 각각 따로 편집·저장 (자동 저장)
+- 내부 구조: 분석은 720p 프록시로 (CPU에서 빠름), 내보내기는 원본 해상도로. 키프레임 보간은
+  `vt/keyframes.py`와 `webapp/static/app.js`가 같은 단조 3차 보간을 씀.
+- 테스트: `python experiments/e2e_editor.py http://127.0.0.1:8000 <프로젝트id> <스크린샷폴더>` (폰 크기 헤드리스 크롬)
+
 ## 설치
 
 ```bash
@@ -94,6 +113,9 @@ vt/smoothing.py               스무더 6종 (L1 최적 경로 = LP)
 vt/camera.py                  줌 계획 (수용 제약, 해상도 하한, 비트 펀치, 틸트) + 위치 경로
 vt/effects.py                 효과 레이어 (펀치/틸트를 사용자가 고른 위치에, 비트 스냅)
 effects.py                    CLI
+vt/keyframes.py               촘촘한 경로 <-> 편집용 키프레임 (RDP 단순화, 단조 3차 보간)
+webapp/server.py              웹 편집기 백엔드 (FastAPI): 업로드, 프록시, 분석, bake, 내보내기
+webapp/static/                편집기 화면 (HTML/CSS/JS, 빌드 없음)
 vt/render.py                  warpAffine 1회 리샘플 + ffmpeg 인코딩 (오디오 복사)
 vt/debug.py                   디버그 오버레이
 experiments/                  비교 실험 (compare.py → results/metrics.csv, mosaic.py, render_all.sh)

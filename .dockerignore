@@ -5,5 +5,4 @@ samples
 models
 results
 .git
-!.ccr-ca.crt
 __pycache__

@@ -19,6 +19,9 @@ with sync_playwright() as p:
     page.on("console", lambda m: logs.append(f"{m.type}: {m.text}"))
     page.on("pageerror", lambda e: logs.append(f"PAGEERROR: {e}"))
     page.goto(base + "/")
+    if os.environ.get("VT_PASSWORD"):
+        page.wait_for_selector("#login:not(.hidden)")
+        page.fill("#pw", os.environ["VT_PASSWORD"]); page.click("#pwBtn")
     page.wait_for_selector("#projects li")
     page.screenshot(path=f"{out}/1_home.png")
     page.click("#projects li button.primary")
