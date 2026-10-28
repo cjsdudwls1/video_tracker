@@ -82,11 +82,12 @@ def compute_signals(ctx: Context, targets="auto", reassign=None):
                 energy=energy, travel=travel)
 
 
-def make_plan(ctx: Context, sig: dict, aspect="9:16", preset="normal", method="l1", max_upscale=1.0,
-              out_h=None, smooth_kw=None):
+def make_plan(ctx: Context, sig: dict, aspect="9:16", preset="normal", method="l1", max_upscale=None,
+              out_h=None, smooth_kw=None, overflow="pad"):
     return camera.plan(ctx.info, ctx.sample_frames, sig["union"], sig["energy"], sig["travel"], ctx.beats,
                        aspect=aspect, preset=preset, method=method, max_upscale=max_upscale, out_h=out_h,
-                       switch_times=sig["switch_times"], smooth_kw=smooth_kw)
+                       switch_times=sig["switch_times"], smooth_kw=smooth_kw,
+                       overflow=overflow)
 
 
 def crop_json(ctx: Context, sig: dict, plan: dict) -> dict:
@@ -104,6 +105,7 @@ def crop_json(ctx: Context, sig: dict, plan: dict) -> dict:
         output=dict(width=plan["out_w"], height=plan["out_h"]),
         coords="normalized: cx,w / source.width ; cy,h / source.height ; angle in degrees (ccw)",
         params=dict(preset=plan["preset"], smoothing=plan["method"], max_upscale=plan["max_upscale"],
+                    overflow=plan["overflow"],
                     targets=sig["targets"], reassign_times=sig["switch_times"]),
         beats=dict(tempo=round(ctx.beats["tempo"], 1), punches=plan["punches"]),
         frames=frames,

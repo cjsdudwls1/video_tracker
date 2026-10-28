@@ -1,15 +1,15 @@
 #!/usr/bin/env python
-"""Write crop JSONs for every (video, targets, aspect, preset, method) combination needed for the
-comparison videos into out/<video>/cmp/."""
+"""Write crop JSONs for the comparison videos into out/<video>/cmp/."""
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from vt import pipeline  # noqa: E402
 
-RUNS = [("solo", "auto"), ("duo", "auto"), ("group3_a", "2"), ("group3_b", "auto"), ("group3_b", "2"),
-        ("group3_c", "2"), ("group3_c", "auto")]
-MAX_UP = float(os.environ.get("MAX_UPSCALE", "2.0"))
+RUNS = [("solo", "auto"), ("duo", "auto"), ("group3_a", "auto"), ("group3_b", "auto"), ("group3_c", "auto"),
+        ("group3_b", "2"), ("group3_c", "2")]
+MAX_UP = float(os.environ["MAX_UPSCALE"]) if os.environ.get("MAX_UPSCALE") else None
+PRESETS = ("calm", "normal", "dynamic", "dyn_rank", "dyn_tier")
 
 for name, tg in RUNS:
     ctx = pipeline.prepare(f"samples/{name}.mp4")
@@ -17,7 +17,7 @@ for name, tg in RUNS:
     d = os.path.join(ctx.out_dir, "cmp")
     os.makedirs(d, exist_ok=True)
     for asp in ("9:16", "4:3"):
-        for preset in ("calm", "normal", "dynamic"):
+        for preset in PRESETS:
             for m in ("raw", "one_euro", "kalman", "deadzone", "l1"):
                 if preset != "normal" and m != "l1":
                     continue

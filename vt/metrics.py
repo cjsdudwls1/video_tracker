@@ -40,4 +40,5 @@ def evaluate(plan: dict, fps: float) -> dict:
         res_limited_pct=round(plan["res_limited"] * 100, 1),
         n_punches=len(plan["punches"]),
         infeasible_pct=round(plan["infeasible"] * 100, 1),   # subject can't fit any crop (physics)
+        padded_pct=round(plan["padded"] * 100, 1),           # crop extends past the frame (fill)
     )

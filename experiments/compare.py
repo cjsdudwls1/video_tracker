@@ -18,7 +18,8 @@ RUNS = [("solo", "auto"), ("duo", "auto"), ("group3_a", "auto"), ("group3_a", "2
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--max-upscale", type=float, default=2.0)
+    ap.add_argument("--max-upscale", type=float, default=None)
+    ap.add_argument("--overflow", default="pad")
     ap.add_argument("--out", default="results/metrics.csv")
     a = ap.parse_args()
     rows = []
@@ -26,10 +27,10 @@ def main():
         ctx = pipeline.prepare(f"samples/{name}.mp4")
         sig = pipeline.compute_signals(ctx, tg)
         for asp in ("9:16", "4:3"):
-            for preset in ("calm", "normal", "dynamic"):
+            for preset in ("calm", "normal", "dynamic", "dyn_rank", "dyn_tier"):
                 for m in METHODS:
                     t0 = time.time()
-                    plan = pipeline.make_plan(ctx, sig, asp, preset, m, a.max_upscale)
+                    plan = pipeline.make_plan(ctx, sig, asp, preset, m, a.max_upscale, overflow=a.overflow)
                     r = dict(video=name, targets=tg, aspect=asp, preset=preset, method=m,
                              **evaluate(plan, ctx.info.fps), sec=round(time.time() - t0, 2))
                     r["zoom_range"] = f"{r['zoom_range'][0]}-{r['zoom_range'][1]}"

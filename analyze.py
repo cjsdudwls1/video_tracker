@@ -14,6 +14,7 @@ import numpy as np
 
 from vt import pipeline
 from vt.metrics import evaluate
+from vt.camera import PRESETS
 from vt.smoothing import METHODS
 
 
@@ -25,10 +26,14 @@ def main():
     ap.add_argument("--reassign", nargs="*", default=[], metavar="T=IDS",
                     help="manual fix: from time T (s) follow these ids, e.g. 31.5=3 or 40=1,2")
     ap.add_argument("--aspect", nargs="+", default=["9:16", "4:3"])
-    ap.add_argument("--preset", default="normal", choices=["calm", "normal", "dynamic"])
+    ap.add_argument("--preset", default="normal", choices=list(PRESETS))
     ap.add_argument("--smooth", default="l1", choices=METHODS)
-    ap.add_argument("--max-upscale", type=float, default=1.0,
-                    help="crop may be at most this much smaller than the output (1.0 = never upscale)")
+    ap.add_argument("--max-upscale", type=float, default=None,
+                    help="crop may be at most this much smaller than the output (default: no limit, "
+                         "1.0 = never upscale - the 4K policy)")
+    ap.add_argument("--overflow", default="pad", choices=["pad", "cut"],
+                    help="targets don't fit the frame: pad = widen past the frame edge (blurred fill), "
+                         "cut = stay inside the frame and cut people")
     ap.add_argument("--analysis-fps", type=float, default=10.0)
     ap.add_argument("--model", default="yolo11s-pose.pt")
     ap.add_argument("--list-ids", action="store_true", help="only run detection + write ids.jpg")
@@ -52,13 +57,16 @@ def main():
     summary = dict(video=a.video, info=ctx.info.to_dict(), identities=[i.summary() for i in ctx.identities],
                    identity_report=rep, targets=sig["targets"], reassign=a.reassign, outputs={})
     for asp in a.aspect:
-        plan = pipeline.make_plan(ctx, sig, asp, a.preset, a.smooth, a.max_upscale)
+        plan = pipeline.make_plan(ctx, sig, asp, a.preset, a.smooth, a.max_upscale, overflow=a.overflow)
         cj = pipeline.crop_json(ctx, sig, plan)
         path = os.path.join(ctx.out_dir, f"crop_{asp.replace(':', 'x')}_{a.preset}_{a.smooth}.json")
         pipeline.save_json(cj, path)
         m = evaluate(plan, ctx.info.fps)
         summary["outputs"][asp] = dict(json=path, output=cj["output"], metrics=m)
         print(f"[{asp}] -> {path}  out={plan['out_w']}x{plan['out_h']}  {m}")
+        if m["padded_pct"] > 0:
+            print(f"   note: crop extends past the frame (blurred fill) {m['padded_pct']}% of the time "
+                  f"to keep every target in shot")
         if m["infeasible_pct"] > 5:
             print(f"   WARNING: targets don't fit a {asp} crop {m['infeasible_pct']}% of the time -> "
                   f"parts will be cut. Follow fewer people (--targets) or use another aspect.")

@@ -9,7 +9,7 @@ Order of priorities (highest first):
 """
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 
 import numpy as np
 from scipy.ndimage import gaussian_filter1d, maximum_filter1d, minimum_filter1d
@@ -28,6 +28,12 @@ class Preset:
     decay: float            # punch decay time constant (s)
     tilt_deg: float         # max dutch tilt on punches
     size_sigma: float       # smoothing of the base zoom (s)
+    # tilt strength of a punch:
+    #   "score" - proportional to the raw beat x energy score (saturates, most punches hit the max)
+    #   "rank"  - proportional to the beat's percentile rank in this video (55% beat -> 55% tilt)
+    #   "tier"  - stepped by rank, (min_rank, fraction of tilt_deg) from tilt_tiers
+    tilt_mode: str = "score"
+    tilt_tiers: tuple = ((0.45, 0.4), (0.75, 0.7), (0.90, 1.0))
 
 
 PRESETS = {
@@ -35,6 +41,9 @@ PRESETS = {
     "normal": Preset("normal", 1.30, 0.30, 0.10, 0.70, 1.6, 0.32, 0.0, 0.6),
     "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.45, 0.8, 0.24, 3.0, 0.45),
 }
+# tilt-law experiments: same zoom as dynamic, max tilt 5 deg so the difference is visible
+PRESETS["dyn_rank"] = replace(PRESETS["dynamic"], name="dyn_rank", tilt_deg=5.0, tilt_mode="rank")
+PRESETS["dyn_tier"] = replace(PRESETS["dynamic"], name="dyn_tier", tilt_deg=5.0, tilt_mode="tier")
 
 MIN_MARGIN_V = 1.06     # subject must fit with >= 3% headroom/footroom
 MIN_MARGIN_H = 1.10     # a bit more sideways for arms
@@ -72,29 +81,43 @@ def punch_envelope(t, beats, energy_t, energy_n, p: Preset):
     events = []
     if p.punch_amp <= 0 or len(beats["times"]) == 0:
         return env, tilt, events
-    last = -1e9
     sign = 1.0
     attack = 0.07
-    scores = [bs * (0.4 + 0.6 * min(float(np.interp(bt, energy_t, energy_n)), 1.2))
-              for bt, bs in zip(beats["times"], beats["strength"])]
+    times = np.asarray(beats["times"], float)
+    scores = np.array([bs * (0.4 + 0.6 * min(float(np.interp(bt, energy_t, energy_n)), 1.2))
+                       for bt, bs in zip(times, beats["strength"])])
+    rank = (np.argsort(np.argsort(scores)) + 0.5) / len(scores)      # percentile rank in [0, 1]
     # relative gate: loudness / energy levels differ a lot between videos
     gate = float(np.quantile(scores, p.punch_gate))
-    for bt, score in zip(beats["times"], scores):
-        if score < gate or bt - last < p.refractory:
-            continue
-        last = bt
+    # strongest beats first, so a weak punch never blocks a stronger beat inside the refractory gap
+    chosen = []
+    for k in np.argsort(-scores):
+        if scores[k] < gate:
+            break
+        if all(abs(times[k] - times[j]) >= p.refractory for j in chosen):
+            chosen.append(k)
+    for k in sorted(chosen):
+        bt, score = times[k], scores[k]
         amp = min(1.0, score)
         rise = np.clip((t - (bt - attack)) / attack, 0, 1)
         rise = rise * rise * (3 - 2 * rise)                      # smoothstep attack, peak on the beat
         fall = np.exp(-np.clip(t - bt, 0, None) / p.decay)
         shape = np.where(t < bt, rise, fall) * amp
         env = np.maximum(env, shape)
+        tilt_amp = 0.0
         if p.tilt_deg > 0:
+            if p.tilt_mode == "rank":
+                tilt_amp = float(rank[k])
+            elif p.tilt_mode == "tier":
+                tilt_amp = max([f for q, f in p.tilt_tiers if rank[k] >= q], default=0.0)
+            else:
+                tilt_amp = amp
             tfall = np.exp(-np.clip(t - bt, 0, None) / (p.decay * 2.2))
-            tshape = np.where(t < bt, rise, tfall) * amp * sign
+            tshape = np.where(t < bt, rise, tfall) * tilt_amp * sign
             tilt = np.where(np.abs(tshape) > np.abs(tilt), tshape, tilt)
             sign = -sign
-        events.append(dict(t=round(float(bt), 3), score=round(float(score), 3)))
+        events.append(dict(t=round(float(bt), 3), score=round(float(score), 3),
+                           rank=round(float(rank[k]), 3), tilt=round(float(tilt_amp * p.tilt_deg), 2)))
     return env, tilt, events
 
 
@@ -114,7 +137,7 @@ def _max_tilt(cx, cy, w, h, W, H, want):
 
 
 def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", preset="normal",
-         method="l1", max_upscale=1.0, out_h=None, switch_times=(), smooth_kw=None):
+         method="l1", max_upscale=None, out_h=None, switch_times=(), smooth_kw=None, overflow="pad"):
     p = PRESETS[preset] if isinstance(preset, str) else preset
     W, H, fps = info.width, info.height, info.fps
     a = parse_aspect(aspect)
@@ -134,7 +157,9 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     # ---------------- zoom (crop height) ----------------
     win = lambda s: max(1, int(s * fps)) | 1
     h_need = np.maximum(bh * MIN_MARGIN_V, bw * MIN_MARGIN_H / a)
-    h_need = maximum_filter1d(h_need, win(0.3))          # look a bit ahead/behind: no last-moment zoom
+    # smooth upper envelope: look ahead/behind (no last-moment zoom) and don't breathe with every
+    # arm swing - the containment bound often *is* the zoom path (groups, padded shots)
+    h_need = gaussian_filter1d(maximum_filter1d(h_need, win(1.2)), 0.25 * fps)
     h_base = np.maximum(bh * p.base_margin, bw * p.base_margin / a)
     h_base = gaussian_filter1d(maximum_filter1d(h_base, win(1.0)), p.size_sigma * fps)
 
@@ -144,26 +169,32 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     env, tilt_env, punches = punch_envelope(t, beats, st, en_n, p)
     h_dyn = h_dyn * (1 - p.punch_amp * env)
 
-    h_min_res = oh / max_upscale
+    h_min_res = oh / max_upscale if max_upscale else 0.0
     h_max = min(H, W / a)
     lower = np.maximum(h_need, h_min_res)
+    # pad: never cut people - grow the crop past the frame when needed (renderer fills the outside)
+    upper = np.maximum(h_max, h_need) if overflow == "pad" else np.full(n, h_max)
     # soft-max against the lower bound so clamping doesn't introduce kinks, then hard clamp
     h = h_dyn
     for _ in range(3):
-        h = gaussian_filter1d(np.maximum(h, lower), 0.08 * fps)
-    h = np.clip(np.maximum(h, lower), None, h_max)
+        h = gaussian_filter1d(np.clip(np.maximum(h, lower), None, upper), 0.08 * fps)
+    h = np.minimum(np.maximum(h, lower), upper)
     w = h * a
 
     # ---------------- position ----------------
-    # corridor: subject inside crop (with min margin) AND crop inside frame
+    # frame constraint: crop inside the frame, or - if the crop is bigger than the frame - the
+    # frame inside the crop (no point showing padding on one side while cutting the other)
+    flo_x, fhi_x = np.minimum(w / 2, W - w / 2), np.maximum(w / 2, W - w / 2)
+    flo_y, fhi_y = np.minimum(h / 2, H - h / 2), np.maximum(h / 2, H - h / 2)
+    # corridor: subject inside crop (with min margin) AND frame constraint
     padx = 0.025 * w      # < (MIN_MARGIN_H-1)/2, so the corridor is feasible whenever h >= h_need
     pady = 0.015 * h
     # (bounds are clipped into the frame range first, so a subject touching the frame edge is
     #  still "feasible" - only a subject wider/taller than the crop is not)
-    lo_x = np.clip(box[:, 2] + padx - w / 2, w / 2, W - w / 2)
-    hi_x = np.clip(box[:, 0] - padx + w / 2, w / 2, W - w / 2)
-    lo_y = np.clip(box[:, 3] + pady - h / 2, h / 2, H - h / 2)
-    hi_y = np.clip(box[:, 1] - pady + h / 2, h / 2, H - h / 2)
+    lo_x = np.clip(box[:, 2] + padx - w / 2, flo_x, fhi_x)
+    hi_x = np.clip(box[:, 0] - padx + w / 2, flo_x, fhi_x)
+    lo_y = np.clip(box[:, 3] + pady - h / 2, flo_y, fhi_y)
+    hi_y = np.clip(box[:, 1] - pady + h / 2, flo_y, fhi_y)
     # Where the subject can't fit even in the widest crop (3 people in 9:16 from landscape, a body
     # taller than a 4:3 crop from portrait) there is no corridor: keep the crop in frame, aim at the
     # union centre horizontally and at the *head* vertically (cut feet rather than faces), and let
@@ -173,12 +204,12 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     bad_x = lo_x > hi_x
     bad_y = lo_y > hi_y
     ty[bad_y] = box[bad_y, 1] - 0.04 * h[bad_y] + h[bad_y] / 2
-    lo_x[bad_x], hi_x[bad_x] = w[bad_x] / 2, W - w[bad_x] / 2
-    lo_y[bad_y], hi_y[bad_y] = h[bad_y] / 2, H - h[bad_y] / 2
+    lo_x[bad_x], hi_x[bad_x] = flo_x[bad_x], fhi_x[bad_x]
+    lo_y[bad_y], hi_y[bad_y] = flo_y[bad_y], fhi_y[bad_y]
     for ts in switch_times:                          # let the camera travel to a re-assigned target
         m = (t >= ts) & (t < ts + 0.8)
-        lo_x[m], hi_x[m] = w[m] / 2, W - w[m] / 2
-        lo_y[m], hi_y[m] = h[m] / 2, H - h[m] / 2
+        lo_x[m], hi_x[m] = flo_x[m], fhi_x[m]
+        lo_y[m], hi_y[m] = flo_y[m], fhi_y[m]
 
     kw = smooth_kw or {}
     if method == "l1":
@@ -187,20 +218,23 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     else:
         cx = smooth(method, tx / H, fps, **kw) * H
         cy = smooth(method, ty / H, fps, **kw) * H
-    cx = np.clip(cx, w / 2, W - w / 2)
-    cy = np.clip(cy, h / 2, H - h / 2)
+    cx = np.clip(cx, flo_x, fhi_x)
+    cy = np.clip(cy, flo_y, fhi_y)
+    padded = (w > W + 1) | (h > H + 1)
 
     # ---------------- tilt ----------------
     angle = tilt_env * p.tilt_deg
     if p.tilt_deg > 0:
         lim = np.abs(_max_tilt(cx, cy, w, h, W, H, np.full(n, p.tilt_deg)))
+        lim[padded] = p.tilt_deg                     # padding is visible anyway: tilt freely
         lim = gaussian_filter1d(minimum_filter1d(lim, win(0.4)), 0.1 * fps)
         angle = np.clip(angle, -lim, lim)
-        angle = _max_tilt(cx, cy, w, h, W, H, angle)
+        angle = np.where(padded, angle, _max_tilt(cx, cy, w, h, W, H, angle))
 
     return dict(
         t=t, cx=cx, cy=cy, w=w, h=h, angle=angle, out_w=ow, out_h=oh,
         subject=box, h_need=h_need, h_min_res=h_min_res, h_max=h_max, punches=punches,
-        res_limited=float(np.mean(h <= h_min_res + 1)), infeasible=float(np.mean(bad_x | bad_y)), frame_limited=float(np.mean(h >= h_max - 1)),
-        preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale,
+        res_limited=float(np.mean(h <= h_min_res + 1)), infeasible=float(np.mean(bad_x | bad_y)),
+        frame_limited=float(np.mean(h >= h_max - 1)), padded=float(np.mean(padded)),
+        preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale, overflow=overflow,
     )

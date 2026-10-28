@@ -43,15 +43,48 @@ def affine(cx, cy, h, angle, ow, oh):
     return np.array([[c, -sn, tx], [sn, c, ty]], np.float64)
 
 
-def warp(frame, cx, cy, h, angle, ow, oh):
+def _inside(M, ow, oh, W, H):
+    corners = np.array([[0, 0, 1], [ow - 1, 0, 1], [0, oh - 1, 1], [ow - 1, oh - 1, 1]], float)
+    src = corners @ M.T
+    return bool(np.all(src[:, 0] >= -0.5) and np.all(src[:, 0] <= W - 0.5)
+                and np.all(src[:, 1] >= -0.5) and np.all(src[:, 1] <= H - 0.5))
+
+
+def blurred_background(frame, ow, oh, dim=0.55):
+    """Frame scaled to cover the output, heavily blurred and darkened (the usual reels fill)."""
+    H, W = frame.shape[:2]
+    k = 8
+    small = cv2.resize(frame, (max(1, W // k), max(1, H // k)), interpolation=cv2.INTER_AREA)
+    small = cv2.GaussianBlur(small, (0, 0), 4)
+    s = max(ow / W, oh / H) * 1.1
+    # output pixel -> small-image pixel, frame centre on output centre
+    sk = 1 / (s * k)
+    M = np.array([[sk, 0, (W / 2 - ow / 2 / s) / k], [0, sk, (H / 2 - oh / 2 / s) / k]])
+    bg = cv2.warpAffine(small, M, (ow, oh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                        borderMode=cv2.BORDER_REFLECT)
+    return (bg * dim).astype(np.uint8)
+
+
+def warp(frame, cx, cy, h, angle, ow, oh, fill="blur"):
+    """Crop+scale+rotate in one resample. Parts of the crop outside the source frame are filled
+    with a blurred copy of the frame (fill="blur") or black."""
     s = h / oh
-    if s > 1.25:   # big downscale (4K source): area-filter first to avoid aliasing
+    full = frame
+    if s > 1.25:   # big downscale (4K source / padded wide shot): area-filter first to avoid aliasing
         k = s
         frame = cv2.resize(frame, None, fx=1 / k, fy=1 / k, interpolation=cv2.INTER_AREA)
         cx, cy, h = cx / k, cy / k, h / k
     M = affine(cx, cy, h, angle, ow, oh)
-    return cv2.warpAffine(frame, M, (ow, oh), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
-                          borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    out = cv2.warpAffine(frame, M, (ow, oh), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0))
+    if fill != "blur" or _inside(M, ow, oh, frame.shape[1], frame.shape[0]):
+        return out
+    mask = cv2.warpAffine(np.full(frame.shape[:2], 255, np.uint8), M, (ow, oh),
+                          flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    m = (mask.astype(np.float32) / 255.0)[..., None]
+    bg = blurred_background(full, ow, oh)
+    return (out * m + bg * (1 - m)).astype(np.uint8)
 
 
 def ffmpeg_writer(out_path, ow, oh, fps_str, audio_src=None, crf=18, preset="fast"):
