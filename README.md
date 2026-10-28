@@ -19,7 +19,9 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 
 ```bash
 # 1) 솔로/2인: 자동 모드 (주 댄서 자동 선택, 뒤에 앉은 사람 등은 제외)
-.venv/bin/python analyze.py samples/duo.mp4          # 초안 3개: low / mid / high (카메라 움직임 양)
+.venv/bin/python analyze.py samples/duo.mp4          # 초안 3개: low / mid / high (카메라 움직임 양), 줌 자동
+#   out/duo/zoom_preview_9x16.jpg 보고 줌을 정해서 다시: 초안은 그 줌의 ±0/5/10% 안에서만 움직임
+.venv/bin/python analyze.py samples/duo.mp4 --zoom 9:16=1.5 4:3=1.1
 .venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_mid_l1.json
 
 # 2) 단체: ID 확인 후 지정 모드
@@ -43,6 +45,7 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 |---|---|---|
 | `--aspect` | `9:16 4:3` | 출력 비율 (여러 개 가능, 비율별 JSON 생성) |
 | `--preset` | `low mid high` | 자동 초안 (카메라 움직임 적음/보통/많음, 효과 없음 — 효과는 `effects.py`로 직접). 예전 자동효과 프리셋: `calm` `normal` `dynamic` (+비교용 `dyn_score` `dyn_rank` `dyn_tier`) |
+| `--zoom` | 자동 | 초안 줌. `1.8` 또는 `9:16=1.8 4:3=1.2`. 1.0 = 그 비율의 가장 넓은 화면. 범위를 안 넘기므로 사람이 잘릴 수 있음 |
 | `--smooth` | `l1` | `raw` `ema` `one_euro` `kalman` `deadzone` `l1` |
 | `--max-upscale` | 없음 | 크롭이 출력보다 최대 몇 배 작아도 되는지. 기본은 제한 없음, 1.0 = 업스케일 금지 (4K 원본용) |
 | `--overflow` | `pad` | 대상이 원본 프레임에 다 안 들어갈 때: `pad` = 크롭을 원본 밖까지 넓히고 흐린 배경으로 채움(아무도 안 잘림), `cut` = 프레임 안에 머물고 자름 |
