@@ -142,6 +142,31 @@ def _center_h(dets, row):
     return np.array([(x1 + x2) / 2, (y1 + y2) / 2]), y2 - y1
 
 
+DUP_MAX_S = 1.5      # a new track overlapping an old one this long ...
+DUP_IOU = 0.4        # ... with boxes this similar is the same person detected twice
+
+
+def _box_iou(a, b):
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    i = ix * iy
+    return i / max((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i, 1e-6)
+
+
+def _duplicate_overlap(dets, last, tr):
+    """Mean IoU over the frames where `last` and `tr` overlap, if the overlap is short (else None).
+    Happens when the detector fires twice on one person (e.g. one box with the arm, one without)
+    and the tracker hands the person over to the new box."""
+    fa = {int(dets["frame"][r]): r for r in last.rows}
+    pairs = [(fa[int(dets["frame"][r])], r) for r in tr.rows if int(dets["frame"][r]) in fa]
+    if not pairs:
+        return None
+    span = dets["t"][pairs[-1][1]] - dets["t"][pairs[0][1]]
+    if span > DUP_MAX_S or dets["t"][last.rows[-1]] > dets["t"][pairs[-1][1]] + 0.2:
+        return None     # long overlap, or the old track keeps going on its own -> two people
+    return float(np.mean([_box_iou(dets["box"][a], dets["box"][b]) for a, b in pairs]))
+
+
 def stitch(dets, tracklets, thr, max_gap_s=8.0) -> list[list[Tracklet]]:
     tracklets = sorted(tracklets, key=lambda tr: dets["frame"][tr.rows[0]])
     idents: list[list[Tracklet]] = []
@@ -152,10 +177,13 @@ def stitch(dets, tracklets, thr, max_gap_s=8.0) -> list[list[Tracklet]]:
         for k, ident in enumerate(idents):
             last = ident[-1]
             t_end = dets["t"][last.rows[-1]]
-            # an identity can't be in two places at once: no temporal overlap with any of its pieces
+            # an identity can't be in two places at once: no temporal overlap with any of its pieces,
+            # except a short hand-over between duplicate boxes of the same person
             if t_end >= t0:
-                continue
-            gap = t0 - t_end
+                iou = _duplicate_overlap(dets, last, tr)
+                if iou is None or iou < DUP_IOU:
+                    continue
+            gap = max(0.0, t0 - t_end)
             if gap > max_gap_s:
                 continue
             c1, h1 = _center_h(dets, last.rows[-1])
@@ -209,6 +237,12 @@ def resolve(dets, n_sample_frames: int) -> tuple[np.ndarray, list[Identity], dic
     out = []
     for i, g in enumerate(groups, start=1):
         rows = np.sort(np.concatenate([p.rows for p in g]))
+        # duplicate hand-over: keep the more confident detection per frame
+        fr = dets["frame"][rows]
+        if len(np.unique(fr)) < len(fr):
+            order = rows[np.lexsort((-dets["conf"][rows], fr))]
+            _, first = np.unique(dets["frame"][order], return_index=True)
+            rows = np.sort(order[first])
         ident[rows] = i
         h = dets["box"][rows, 3] - dets["box"][rows, 1]
         score = h * dets["conf"][rows] * (dets["occ"][rows] < CLEAN_OCC)

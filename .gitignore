@@ -5,3 +5,5 @@ samples/*.mp4
 samples/*.mov
 models/*.pt
 out/
+data/
+.ccr-ca.crt

@@ -5,3 +5,7 @@ librosa>=0.10
 scipy>=1.11
 numpy
 lap
+# web editor server
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#111317">
+<title>댄스 리프레임</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 16 16%22%3E%3Crect width=%2216%22 height=%2216%22 rx=%223%22 fill=%22%23ff4d6d%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ================= login ================= -->
+<section id="login" class="screen hidden">
+  <div class="center-card">
+    <h1>댄스 리프레임</h1>
+    <input id="pw" type="password" placeholder="비밀번호" autocomplete="current-password">
+    <button id="pwBtn" class="primary">들어가기</button>
+    <p id="pwErr" class="err"></p>
+  </div>
+</section>
+
+<!-- ================= projects ================= -->
+<section id="home" class="screen hidden">
+  <header class="bar"><h1>내 영상</h1></header>
+  <div class="home-body">
+    <label class="upload primary">
+      <input id="file" type="file" accept="video/*" hidden>
+      ＋ 영상 올리기
+    </label>
+    <div id="uploadBox" class="progress-box hidden">
+      <div class="label" id="uploadLabel">업로드 중…</div>
+      <div class="progress"><div id="uploadBar"></div></div>
+    </div>
+    <ul id="projects" class="projects"></ul>
+    <p class="hint">4K로 찍으면 확대해도 화질이 유지돼요. 분석은 1분 영상 기준 2~3분 걸려요.</p>
+  </div>
+</section>
+
+<!-- ================= editor ================= -->
+<section id="editor" class="screen hidden">
+  <header class="bar">
+    <button id="backBtn" class="icon" aria-label="뒤로">‹</button>
+    <div class="seg" id="aspectSeg">
+      <button data-aspect="9:16" class="on">9:16</button>
+      <button data-aspect="4:3">4:3</button>
+    </div>
+    <button id="exportBtn" class="primary small">내보내기</button>
+  </header>
+
+  <div id="previewWrap">
+    <canvas id="preview"></canvas>
+    <div id="editBadge" class="badge hidden">키프레임 수정 중</div>
+  </div>
+  <video id="video" playsinline preload="auto" crossorigin="anonymous"></video>
+
+  <div class="transport">
+    <span id="time">0:00.0</span>
+    <button id="playBtn" class="icon big" aria-label="재생">▶</button>
+    <span id="dur">0:00</span>
+  </div>
+
+  <div id="timeline">
+    <div id="tlScroll">
+      <div id="tlInner">
+        <canvas id="tlCanvas"></canvas>
+      </div>
+    </div>
+    <div id="playhead"></div>
+  </div>
+
+  <nav class="tabs" id="tabs">
+    <button data-tab="camera" class="on">카메라</button>
+    <button data-tab="fx">효과</button>
+    <button data-tab="draft">초안</button>
+  </nav>
+
+  <div class="panel" id="panel-camera">
+    <p class="hint">화면을 드래그하면 위치, 두 손가락으로 벌리면 줌. 손을 떼면 지금 시점에 키프레임(◆)이 생겨요.</p>
+    <div class="row">
+      <button id="kfPrev" class="icon" aria-label="이전 키프레임">⏮</button>
+      <button id="kfDel">이 키프레임 삭제</button>
+      <button id="kfNext" class="icon" aria-label="다음 키프레임">⏭</button>
+    </div>
+    <div class="row">
+      <button id="zoomOut">－ 줌아웃</button>
+      <span id="zoomVal" class="val">1.00×</span>
+      <button id="zoomIn">＋ 줌인</button>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="panel-fx">
+    <p class="hint" id="fxHint">타임라인의 비트(｜)에 맞춰 효과를 넣어요. 진한 비트일수록 센 박자예요.</p>
+    <div class="row seg wide" id="fxType">
+      <button data-v="punch">줌 펀치</button>
+      <button data-v="tilt">틸트</button>
+      <button data-v="both" class="on">둘 다</button>
+    </div>
+    <div class="row seg wide" id="fxStrength">
+      <button data-v="auto" class="on">비트에 맞게</button>
+      <button data-v="light">약</button>
+      <button data-v="mid">중</button>
+      <button data-v="strong">강</button>
+    </div>
+    <div class="row">
+      <button id="fxAdd" class="primary">여기에 효과 넣기</button>
+      <button id="fxDel">여기 효과 빼기</button>
+    </div>
+    <div class="row">
+      <button id="fxBulk">이 구간 센 비트에 모두 넣기 (앞뒤 4초)</button>
+    </div>
+  </div>
+
+  <div class="panel hidden" id="panel-draft">
+    <p class="hint">초안을 다시 만들면 직접 고친 키프레임은 사라지고, 효과는 남아요.</p>
+    <div class="row seg wide" id="presetSeg">
+      <button data-v="low">움직임 적게</button>
+      <button data-v="mid" class="on">보통</button>
+      <button data-v="high">많이</button>
+    </div>
+    <div class="row">
+      <label class="slider">기본 줌 <span id="draftZoomVal">1.0×</span>
+        <input id="draftZoom" type="range" min="0.5" max="3" step="0.05" value="1">
+      </label>
+    </div>
+    <div class="row targets" id="targets"></div>
+    <img id="idsImg" class="ids" alt="인물 번호">
+    <div class="row"><button id="redraft" class="primary">초안 다시 만들기</button></div>
+  </div>
+
+  <div id="exportBox" class="sheet hidden">
+    <div class="label" id="exportLabel">렌더링 중…</div>
+    <div class="progress"><div id="exportBar"></div></div>
+    <a id="exportLink" class="primary hidden" download>저장하기</a>
+    <button id="exportClose">닫기</button>
+  </div>
+  <div id="toast" class="toast hidden"></div>
+</section>
+
+<script src="app.js"></script>
+</body>
+</html>

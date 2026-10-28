@@ -1,0 +1,19 @@
+# docker compose up -d --build      (set VT_PASSWORD and DOMAIN in .env first, see DEPLOY.md)
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      VT_PASSWORD: ${VT_PASSWORD:?set VT_PASSWORD in .env}
+    volumes:
+      - ./data:/data
+  # HTTPS in front of the app (automatic Let's Encrypt certificate for DOMAIN)
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    command: caddy reverse-proxy --from ${DOMAIN:?set DOMAIN in .env} --to app:8000
+    volumes:
+      - caddy_data:/data
+volumes:
+  caddy_data:
