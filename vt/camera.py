@@ -38,6 +38,9 @@ class Preset:
     #   "limit" - tilt less;  "zoom" - zoom in just enough for the tilted crop to fit
     tilt_room: str = "limit"
     tilt_max_zoom: float = 0.8      # "zoom": crop never shrinks below this fraction for a tilt
+    # l1 path: multiplier on the velocity/accel/jerk penalties (>1 = camera holds still longer,
+    # <1 = camera follows the dancer closely)
+    path_stiffness: float = 1.0
 
 
 PRESETS = {
@@ -47,6 +50,12 @@ PRESETS = {
     "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.45, 0.8, 0.24, 5.0, 0.45,
                       tilt_mode="tier", tilt_room="zoom"),
 }
+# Auto drafts (girlfriend feedback): camera follow + zoom only, no beat effects - effects are added
+# by the user afterwards at positions she picks (effects.py). Three clearly different motion levels.
+PRESETS["low"] = Preset("low", 1.45, 0.10, 0.0, 1.0, 99, 0.4, 0.0, 2.0, path_stiffness=6.0)
+PRESETS["mid"] = Preset("mid", 1.30, 0.30, 0.0, 1.0, 99, 0.4, 0.0, 0.8, path_stiffness=1.0)
+PRESETS["high"] = Preset("high", 1.15, 0.55, 0.0, 1.0, 99, 0.4, 0.0, 0.35, path_stiffness=0.35)
+DRAFTS = ("low", "mid", "high")
 # earlier variants, kept for comparison
 PRESETS["dyn_score"] = replace(PRESETS["dynamic"], name="dyn_score", tilt_deg=3.0, tilt_mode="score",
                                tilt_room="limit")
@@ -82,6 +91,15 @@ def _interp_box(sample_t, union, t):
     return out
 
 
+def beat_scores(beats, energy_t, energy_n):
+    """Per beat: music strength x dancer motion energy, and its percentile rank in the video."""
+    times = np.asarray(beats["times"], float)
+    scores = np.array([bs * (0.4 + 0.6 * min(float(np.interp(bt, energy_t, energy_n)), 1.2))
+                       for bt, bs in zip(times, beats["strength"])])
+    rank = (np.argsort(np.argsort(scores)) + 0.5) / max(len(scores), 1)   # percentile rank in [0, 1]
+    return times, scores, rank
+
+
 def punch_envelope(t, beats, energy_t, energy_n, p: Preset):
     """Zoom-in punches on strong beats with big movement; returns (env[0..1], events)."""
     env = np.zeros_like(t)
@@ -91,10 +109,7 @@ def punch_envelope(t, beats, energy_t, energy_n, p: Preset):
         return env, tilt, events
     sign = 1.0
     attack = 0.07
-    times = np.asarray(beats["times"], float)
-    scores = np.array([bs * (0.4 + 0.6 * min(float(np.interp(bt, energy_t, energy_n)), 1.2))
-                       for bt, bs in zip(times, beats["strength"])])
-    rank = (np.argsort(np.argsort(scores)) + 0.5) / len(scores)      # percentile rank in [0, 1]
+    times, scores, rank = beat_scores(beats, energy_t, energy_n)
     # relative gate: loudness / energy levels differ a lot between videos
     gate = float(np.quantile(scores, p.punch_gate))
     # strongest beats first, so a weak punch never blocks a stronger beat inside the refractory gap
@@ -229,7 +244,10 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
         lo_x[m], hi_x[m] = flo_x[m], fhi_x[m]
         lo_y[m], hi_y[m] = flo_y[m], fhi_y[m]
 
-    kw = smooth_kw or {}
+    kw = dict(smooth_kw or {})
+    if method == "l1" and p.path_stiffness != 1.0:
+        for k_, v_ in (("w1", 0.25), ("w2", 0.04), ("w3", 0.004)):
+            kw.setdefault(k_, v_ * p.path_stiffness)
     if method == "l1":
         cx = smooth("l1", tx / H, fps, lo_x / H, hi_x / H, **kw) * H
         cy = smooth("l1", ty / H, fps, lo_y / H, hi_y / H, **kw) * H
@@ -266,6 +284,6 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
         subject=box, h_need=h_need, h_min_res=h_min_res, h_max=h_max, punches=punches,
         res_limited=float(np.mean(h <= h_min_res + 1)), infeasible=float(np.mean(bad_x | bad_y)),
         frame_limited=float(np.mean(h >= h_max - 1)), padded=float(np.mean(padded)),
-        tilt_zoom=float(1 - zoom_for_tilt.min()),
+        tilt_zoom=float(1 - zoom_for_tilt.min()), energy_n=en_n,
         preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale, overflow=overflow,
     )

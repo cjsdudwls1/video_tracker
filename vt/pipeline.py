@@ -107,9 +107,23 @@ def crop_json(ctx: Context, sig: dict, plan: dict) -> dict:
         params=dict(preset=plan["preset"], smoothing=plan["method"], max_upscale=plan["max_upscale"],
                     overflow=plan["overflow"],
                     targets=sig["targets"], reassign_times=sig["switch_times"]),
-        beats=dict(tempo=round(ctx.beats["tempo"], 1), punches=plan["punches"]),
+        beats=dict(tempo=round(ctx.beats["tempo"], 1), punches=plan["punches"],
+                   markers=beat_markers(ctx, plan)),
+        # target union box per frame (normalised x1,y1,x2,y2) - lets later stages (effects, UI)
+        # know where the people are without re-running analysis
+        subject=[[round(float(b[0] / W), 4), round(float(b[1] / H), 4), round(float(b[2] / W), 4),
+                  round(float(b[3] / H), 4)] for b in plan["subject"]],
         frames=frames,
     )
+
+
+def beat_markers(ctx: Context, plan: dict) -> list:
+    """Every detected beat as a candidate effect position (like VLLO beat markers).
+    tier 3 = top 10% (beat strength x dance energy), 2 = top 25%, 1 = top 55%, 0 = rest."""
+    times, scores, rank = camera.beat_scores(ctx.beats, ctx.sample_frames / ctx.info.fps, plan["energy_n"])
+    tiers = np.select([rank >= 0.9, rank >= 0.75, rank >= 0.45], [3, 2, 1], 0)
+    return [dict(t=round(float(t), 3), rank=round(float(r), 3), tier=int(k))
+            for t, r, k in zip(times, rank, tiers)]
 
 
 def save_json(obj, path):

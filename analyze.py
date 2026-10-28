@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 """Video -> crop keyframes JSON (one per aspect).
 
-  python analyze.py samples/duo.mp4                         # auto targets, 9:16 + 4:3
+  python analyze.py samples/duo.mp4                         # auto targets, 9:16 + 4:3, drafts low/mid/high
+  python effects.py out/duo/crop_9x16_mid_l1.json --list    # then add effects where you want them
   python analyze.py samples/group3_a.mp4 --list-ids         # writes out/<name>/ids.jpg, pick ids
   python analyze.py samples/group3_a.mp4 --targets 2        # follow identity #2 only
   python analyze.py samples/group3_a.mp4 --targets 2 --reassign 31.5=3   # from 31.5 s follow #3
@@ -26,7 +27,9 @@ def main():
     ap.add_argument("--reassign", nargs="*", default=[], metavar="T=IDS",
                     help="manual fix: from time T (s) follow these ids, e.g. 31.5=3 or 40=1,2")
     ap.add_argument("--aspect", nargs="+", default=["9:16", "4:3"])
-    ap.add_argument("--preset", default="normal", choices=list(PRESETS))
+    ap.add_argument("--preset", nargs="+", default=["low", "mid", "high"], choices=list(PRESETS),
+                    help="auto drafts: low / mid / high camera movement (no beat effects - add them with "
+                         "effects.py). Older presets with automatic beat effects: calm normal dynamic")
     ap.add_argument("--smooth", default="l1", choices=METHODS)
     ap.add_argument("--max-upscale", type=float, default=None,
                     help="crop may be at most this much smaller than the output (default: no limit, "
@@ -57,22 +60,23 @@ def main():
     summary = dict(video=a.video, info=ctx.info.to_dict(), identities=[i.summary() for i in ctx.identities],
                    identity_report=rep, targets=sig["targets"], reassign=a.reassign, outputs={})
     for asp in a.aspect:
-        plan = pipeline.make_plan(ctx, sig, asp, a.preset, a.smooth, a.max_upscale, overflow=a.overflow)
-        cj = pipeline.crop_json(ctx, sig, plan)
-        path = os.path.join(ctx.out_dir, f"crop_{asp.replace(':', 'x')}_{a.preset}_{a.smooth}.json")
-        pipeline.save_json(cj, path)
-        m = evaluate(plan, ctx.info.fps)
-        summary["outputs"][asp] = dict(json=path, output=cj["output"], metrics=m)
-        print(f"[{asp}] -> {path}  out={plan['out_w']}x{plan['out_h']}  {m}")
-        if m["padded_pct"] > 0:
-            print(f"   note: crop extends past the frame (blurred fill) {m['padded_pct']}% of the time "
-                  f"to keep every target in shot")
-        if m["infeasible_pct"] > 5:
-            print(f"   WARNING: targets don't fit a {asp} crop {m['infeasible_pct']}% of the time -> "
-                  f"parts will be cut. Follow fewer people (--targets) or use another aspect.")
-        if m["res_limited_pct"] > 50:
-            print(f"   note: resolution floor active {m['res_limited_pct']}% of the time "
-                  f"(source too small for tighter framing at max_upscale={a.max_upscale})")
+        for preset in a.preset:
+            plan = pipeline.make_plan(ctx, sig, asp, preset, a.smooth, a.max_upscale, overflow=a.overflow)
+            cj = pipeline.crop_json(ctx, sig, plan)
+            path = os.path.join(ctx.out_dir, f"crop_{asp.replace(':', 'x')}_{preset}_{a.smooth}.json")
+            pipeline.save_json(cj, path)
+            m = evaluate(plan, ctx.info.fps)
+            summary["outputs"][f"{asp} {preset}"] = dict(json=path, output=cj["output"], metrics=m)
+            print(f"[{asp} {preset}] -> {path}  out={plan['out_w']}x{plan['out_h']}  {m}")
+            if m["padded_pct"] > 0:
+                print(f"   note: crop extends past the frame (blurred fill) {m['padded_pct']}% of the time "
+                      f"to keep every target in shot")
+            if m["infeasible_pct"] > 5:
+                print(f"   WARNING: targets don't fit a {asp} crop {m['infeasible_pct']}% of the time -> "
+                      f"parts will be cut. Follow fewer people (--targets) or use another aspect.")
+            if m["res_limited_pct"] > 50:
+                print(f"   note: resolution floor active {m['res_limited_pct']}% of the time "
+                      f"(source too small for tighter framing at max_upscale={a.max_upscale})")
     with open(os.path.join(ctx.out_dir, "analysis.json"), "w") as f:
         json.dump(summary, f, indent=1, default=lambda o: o.tolist() if isinstance(o, np.ndarray) else str(o))
 

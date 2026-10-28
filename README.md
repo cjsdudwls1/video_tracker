@@ -19,8 +19,8 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 
 ```bash
 # 1) 솔로/2인: 자동 모드 (주 댄서 자동 선택, 뒤에 앉은 사람 등은 제외)
-.venv/bin/python analyze.py samples/duo.mp4
-.venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_normal_l1.json
+.venv/bin/python analyze.py samples/duo.mp4          # 초안 3개: low / mid / high (카메라 움직임 양)
+.venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_mid_l1.json
 
 # 2) 단체: ID 확인 후 지정 모드
 .venv/bin/python analyze.py samples/group3_a.mp4 --list-ids    # out/group3_a/ids.jpg 보고 번호 고르기
@@ -28,7 +28,12 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 #    추적이 틀린 구간 수동 수정: 31.5초부터는 #3을 따라감
 .venv/bin/python analyze.py samples/group3_a.mp4 --targets 2 --reassign 31.5=3
 
-# 3) 튜닝용 디버그 영상 (원본+bbox/ID/크롭박스 | 결과)
+# 3) 효과는 원하는 곳에만 직접 추가 (자동 초안에는 효과 없음)
+.venv/bin/python effects.py out/duo/crop_9x16_mid_l1.json --list                  # 비트 마커 보기
+.venv/bin/python effects.py out/duo/crop_9x16_mid_l1.json --add 12.4 15.2:tilt --beats 20-28:3
+.venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_mid_l1_fx.json
+
+# 4) 튜닝용 디버그 영상 (원본+bbox/ID/크롭박스 | 결과)
 .venv/bin/python render.py samples/duo.mp4 out/duo/crop_9x16_normal_l1.json --debug
 ```
 
@@ -37,7 +42,7 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
 | `--aspect` | `9:16 4:3` | 출력 비율 (여러 개 가능, 비율별 JSON 생성) |
-| `--preset` | `normal` | `calm` / `normal` / `dynamic` (줌 펀치 + 비트 세기별 계단식 틸트 2/3.5/5°, 기울일 공간 없으면 줌인). 비교용: `dyn_score` `dyn_rank` `dyn_tier` |
+| `--preset` | `low mid high` | 자동 초안 (카메라 움직임 적음/보통/많음, 효과 없음 — 효과는 `effects.py`로 직접). 예전 자동효과 프리셋: `calm` `normal` `dynamic` (+비교용 `dyn_score` `dyn_rank` `dyn_tier`) |
 | `--smooth` | `l1` | `raw` `ema` `one_euro` `kalman` `deadzone` `l1` |
 | `--max-upscale` | 없음 | 크롭이 출력보다 최대 몇 배 작아도 되는지. 기본은 제한 없음, 1.0 = 업스케일 금지 (4K 원본용) |
 | `--overflow` | `pad` | 대상이 원본 프레임에 다 안 들어갈 때: `pad` = 크롭을 원본 밖까지 넓히고 흐린 배경으로 채움(아무도 안 잘림), `cut` = 프레임 안에 머물고 자름 |
@@ -63,7 +68,9 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
   "aspect": "9:16",
   "output": {"width": 1080, "height": 1920},
   "params": {"preset": {...}, "smoothing": "l1", "max_upscale": 1.0, "targets": [1, 2]},
-  "beats": {"tempo": 107.7, "punches": [{"t": 3.41, "score": 0.93}, ...]},
+  "beats": {"tempo": 107.7, "punches": [], "markers": [{"t": 6.53, "rank": 0.99, "tier": 3}, ...]},
+  "subject": [[0.21, 0.48, 0.79, 0.83], ...],      // 프레임별 대상 union box (정규화 x1,y1,x2,y2)
+  "effects": [{"t": 9.89, "type": "both", "strength": "strong", "snapped": true}],  // _fx.json에만
   "frames": [{"t": 0.0, "cx": 0.5123, "cy": 0.4581, "w": 0.6012, "h": 0.6012, "angle": 0.0}, ...]
 }
 ```
@@ -82,6 +89,8 @@ vt/identity.py                오프라인 재식별: 영상별 임계값 보정
 vt/signals.py                 대상 union box, 포즈 에너지, 이동량, librosa 비트
 vt/smoothing.py               스무더 6종 (L1 최적 경로 = LP)
 vt/camera.py                  줌 계획 (수용 제약, 해상도 하한, 비트 펀치, 틸트) + 위치 경로
+vt/effects.py                 효과 레이어 (펀치/틸트를 사용자가 고른 위치에, 비트 스냅)
+effects.py                    CLI
 vt/render.py                  warpAffine 1회 리샘플 + ffmpeg 인코딩 (오디오 복사)
 vt/debug.py                   디버그 오버레이
 experiments/                  비교 실험 (compare.py → results/metrics.csv, mosaic.py, render_all.sh)
