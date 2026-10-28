@@ -83,11 +83,11 @@ def compute_signals(ctx: Context, targets="auto", reassign=None):
 
 
 def make_plan(ctx: Context, sig: dict, aspect="9:16", preset="normal", method="l1", max_upscale=None,
-              out_h=None, smooth_kw=None, overflow="pad"):
+              out_h=None, smooth_kw=None, overflow="pad", zoom=None):
     return camera.plan(ctx.info, ctx.sample_frames, sig["union"], sig["energy"], sig["travel"], ctx.beats,
                        aspect=aspect, preset=preset, method=method, max_upscale=max_upscale, out_h=out_h,
                        switch_times=sig["switch_times"], smooth_kw=smooth_kw,
-                       overflow=overflow)
+                       overflow=overflow, zoom=zoom)
 
 
 def crop_json(ctx: Context, sig: dict, plan: dict) -> dict:
@@ -105,7 +105,7 @@ def crop_json(ctx: Context, sig: dict, plan: dict) -> dict:
         output=dict(width=plan["out_w"], height=plan["out_h"]),
         coords="normalized: cx,w / source.width ; cy,h / source.height ; angle in degrees (ccw)",
         params=dict(preset=plan["preset"], smoothing=plan["method"], max_upscale=plan["max_upscale"],
-                    overflow=plan["overflow"],
+                    overflow=plan["overflow"], zoom=plan["zoom"],
                     targets=sig["targets"], reassign_times=sig["switch_times"]),
         beats=dict(tempo=round(ctx.beats["tempo"], 1), punches=plan["punches"],
                    markers=beat_markers(ctx, plan)),
@@ -233,3 +233,39 @@ def id_timeline(ctx: Context, path: str, every_s: float = 2.0, th: int = 110):
     img = np.concatenate([hdr] + rows, 0)
     cv2.imwrite(path, img)
     return path
+
+
+def zoom_preview(ctx: Context, sig: dict, aspect: str, path: str, zooms=None, th: int = 480):
+    """Stand-in for 'pinch to set the zoom': the same frame cropped at several zoom values.
+    Pick one and pass it as --zoom (1.0 = widest crop of this aspect inside the frame)."""
+    from .render import warp
+    W, H = ctx.info.width, ctx.info.height
+    a = camera.parse_aspect(aspect)
+    union = sig["union"]
+    auto = camera.auto_zoom(union, aspect, W, H)
+    zooms = zooms or sorted({round(auto * f, 2) for f in (0.7, 0.85, 1.0, 1.15, 1.3)} | {1.0})
+    ok = np.where(~np.isnan(union[:, 0]))[0]
+    if not len(ok):
+        return None, auto
+    # a representative frame: the one whose union size is closest to the median
+    sz = (union[ok, 3] - union[ok, 1])
+    s = ok[np.argmin(np.abs(sz - np.median(sz)))]
+    fidx = int(ctx.sample_frames[s])
+    frame = read_frame(ctx.info.path, fidx)
+    cx, cy = (union[s, 0] + union[s, 2]) / 2, (union[s, 1] + union[s, 3]) / 2
+    tw = int(th * a) // 2 * 2
+    tiles = []
+    h_max = min(H, W / a)
+    for z in zooms:
+        h = h_max / z
+        w = h * a
+        x = np.clip(cx, min(w / 2, W - w / 2), max(w / 2, W - w / 2))
+        y = np.clip(cy, min(h / 2, H - h / 2), max(h / 2, H - h / 2))
+        tile = warp(frame, x, y, h, 0.0, tw, th)
+        lbl = f"{z:.2f}x" + (" auto" if abs(z - auto) < 1e-6 else "")
+        cv2.putText(tile, lbl, (8, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 5)
+        cv2.putText(tile, lbl, (8, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+        tiles.append(cv2.copyMakeBorder(tile, 2, 2, 2, 2, cv2.BORDER_CONSTANT,
+                                        value=(0, 200, 255) if "auto" in lbl else (40, 40, 40)))
+    cv2.imwrite(path, np.concatenate(tiles, 1))
+    return path, auto

@@ -30,6 +30,10 @@ def main():
     ap.add_argument("--preset", nargs="+", default=["low", "mid", "high"], choices=list(PRESETS),
                     help="auto drafts: low / mid / high camera movement (no beat effects - add them with "
                          "effects.py). Older presets with automatic beat effects: calm normal dynamic")
+    ap.add_argument("--zoom", nargs="*", default=[], metavar="[ASPECT=]Z",
+                    help="zoom for the drafts, e.g. 1.8 or 9:16=1.8 4:3=1.2 (1.0 = widest crop of that "
+                         "aspect, 2.0 = 2x in). Default: auto. See zoom_preview_<aspect>.jpg to pick one. "
+                         "Drafts stay within low +-0%% / mid +-5%% / high +-10%% of it, people may be cut.")
     ap.add_argument("--smooth", default="l1", choices=METHODS)
     ap.add_argument("--max-upscale", type=float, default=None,
                     help="crop may be at most this much smaller than the output (default: no limit, "
@@ -59,9 +63,18 @@ def main():
     print(f"targets: {sig['targets']}  reassign: {a.reassign}  tempo={ctx.beats['tempo']:.1f}bpm")
     summary = dict(video=a.video, info=ctx.info.to_dict(), identities=[i.summary() for i in ctx.identities],
                    identity_report=rep, targets=sig["targets"], reassign=a.reassign, outputs={})
+    zoom_of = {}
+    for z in a.zoom:
+        asp_, _, val = z.rpartition("=")
+        for x in ([asp_] if asp_ else a.aspect):
+            zoom_of[x] = float(val)
     for asp in a.aspect:
+        prev, auto = pipeline.zoom_preview(ctx, sig, asp, os.path.join(
+            ctx.out_dir, f"zoom_preview_{asp.replace(':', 'x')}.jpg"))
+        print(f"[{asp}] zoom {zoom_of.get(asp, auto)}{'' if asp in zoom_of else ' (auto)'}  preview: {prev}")
         for preset in a.preset:
-            plan = pipeline.make_plan(ctx, sig, asp, preset, a.smooth, a.max_upscale, overflow=a.overflow)
+            plan = pipeline.make_plan(ctx, sig, asp, preset, a.smooth, a.max_upscale, overflow=a.overflow,
+                                      zoom=zoom_of.get(asp))
             cj = pipeline.crop_json(ctx, sig, plan)
             path = os.path.join(ctx.out_dir, f"crop_{asp.replace(':', 'x')}_{preset}_{a.smooth}.json")
             pipeline.save_json(cj, path)

@@ -41,6 +41,9 @@ class Preset:
     # l1 path: multiplier on the velocity/accel/jerk penalties (>1 = camera holds still longer,
     # <1 = camera follows the dancer closely)
     path_stiffness: float = 1.0
+    # zoom lock (drafts): the user picks one zoom; the crop size stays within +-zoom_band of it and
+    # people may get cut rather than breaking the band. None = old behaviour (fit the people).
+    zoom_band: float | None = None
 
 
 PRESETS = {
@@ -52,9 +55,15 @@ PRESETS = {
 }
 # Auto drafts (girlfriend feedback): camera follow + zoom only, no beat effects - effects are added
 # by the user afterwards at positions she picks (effects.py). Three clearly different motion levels.
-PRESETS["low"] = Preset("low", 1.45, 0.10, 0.0, 1.0, 99, 0.4, 0.0, 2.0, path_stiffness=6.0)
-PRESETS["mid"] = Preset("mid", 1.30, 0.30, 0.0, 1.0, 99, 0.4, 0.0, 0.8, path_stiffness=1.0)
-PRESETS["high"] = Preset("high", 1.15, 0.55, 0.0, 1.0, 99, 0.4, 0.0, 0.35, path_stiffness=0.35)
+# All three share the user's zoom; they differ in how much the camera moves and how much the zoom
+# may breathe around it (low: fixed, mid: +-5%, high: +-10%).
+PRESETS["low"] = Preset("low", 1.30, 0.10, 0.0, 1.0, 99, 0.4, 0.0, 2.0, path_stiffness=6.0,
+                        zoom_band=0.0)
+PRESETS["mid"] = Preset("mid", 1.30, 0.30, 0.0, 1.0, 99, 0.4, 0.0, 0.8, path_stiffness=1.0,
+                        zoom_band=0.05)
+PRESETS["high"] = Preset("high", 1.30, 0.55, 0.0, 1.0, 99, 0.4, 0.0, 0.35, path_stiffness=0.35,
+                         zoom_band=0.10)
+AUTO_ZOOM_MARGIN = 1.30
 DRAFTS = ("low", "mid", "high")
 # earlier variants, kept for comparison
 PRESETS["dyn_score"] = replace(PRESETS["dynamic"], name="dyn_score", tilt_deg=3.0, tilt_mode="score",
@@ -169,8 +178,24 @@ def _max_tilt(cx, cy, w, h, W, H, want):
     return np.sign(want) * lo
 
 
+def auto_zoom(union, aspect, W, H):
+    """Zoom (1.0 = widest crop of this aspect inside the frame) at which the targets fill the crop
+    with AUTO_ZOOM_MARGIN on a typical frame. Used when the user hasn't picked a zoom."""
+    a = parse_aspect(aspect)
+    ok = ~np.isnan(union[:, 0])
+    if not ok.any():
+        return 1.0
+    bh = union[ok, 3] - union[ok, 1]
+    bw = union[ok, 2] - union[ok, 0]
+    h = np.median(np.maximum(bh, bw / a)) * AUTO_ZOOM_MARGIN
+    return round(float(min(H, W / a) / h), 2)
+
+
 def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", preset="normal",
-         method="l1", max_upscale=None, out_h=None, switch_times=(), smooth_kw=None, overflow="pad"):
+         method="l1", max_upscale=None, out_h=None, switch_times=(), smooth_kw=None, overflow="pad",
+         zoom=None):
+    """zoom: user zoom for zoom-locked presets (1.0 = widest crop inside the frame, 2.0 = 2x in,
+    <1 = wider than the frame, padded). None -> auto_zoom()."""
     p = PRESETS[preset] if isinstance(preset, str) else preset
     W, H, fps = info.width, info.height, info.fps
     a = parse_aspect(aspect)
@@ -212,6 +237,14 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     for _ in range(3):
         h = gaussian_filter1d(np.clip(np.maximum(h, lower), None, upper), 0.08 * fps)
     h = np.minimum(np.maximum(h, lower), upper)
+    if p.zoom_band is not None:
+        # zoom lock: keep the shape of the automatic zoom (zoom out while travelling, ...) but
+        # squeeze it into +-band around the user's zoom. People may be cut - that's the deal.
+        zoom = zoom or auto_zoom(union, aspect, W, H)
+        base = h_max / zoom
+        rel = h_dyn / np.median(h_dyn)
+        h = base * np.clip(rel, 1 - p.zoom_band, 1 + p.zoom_band)
+        h = gaussian_filter1d(h, 0.1 * fps) if p.zoom_band > 0 else h
     w = h * a
 
     # ---------------- position ----------------
@@ -224,10 +257,13 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
     pady = 0.015 * h
     # (bounds are clipped into the frame range first, so a subject touching the frame edge is
     #  still "feasible" - only a subject wider/taller than the crop is not)
-    lo_x = np.clip(box[:, 2] + padx - w / 2, flo_x, fhi_x)
-    hi_x = np.clip(box[:, 0] - padx + w / 2, flo_x, fhi_x)
-    lo_y = np.clip(box[:, 3] + pady - h / 2, flo_y, fhi_y)
-    hi_y = np.clip(box[:, 1] - pady + h / 2, flo_y, fhi_y)
+    # zoom-locked crops are tight, so the corridor follows the raw box edges and would pass detector
+    # noise straight into the path -> use a smoothed box for the corridor there (cuts are accepted)
+    cb = gaussian_filter1d(box, 0.2 * fps, axis=0) if p.zoom_band is not None else box
+    lo_x = np.clip(cb[:, 2] + padx - w / 2, flo_x, fhi_x)
+    hi_x = np.clip(cb[:, 0] - padx + w / 2, flo_x, fhi_x)
+    lo_y = np.clip(cb[:, 3] + pady - h / 2, flo_y, fhi_y)
+    hi_y = np.clip(cb[:, 1] - pady + h / 2, flo_y, fhi_y)
     # Where the subject can't fit even in the widest crop (3 people in 9:16 from landscape, a body
     # taller than a 4:3 crop from portrait) there is no corridor: keep the crop in frame, aim at the
     # union centre horizontally and at the *head* vertically (cut feet rather than faces), and let
@@ -286,4 +322,5 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
         frame_limited=float(np.mean(h >= h_max - 1)), padded=float(np.mean(padded)),
         tilt_zoom=float(1 - zoom_for_tilt.min()), energy_n=en_n,
         preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale, overflow=overflow,
+        zoom=zoom if p.zoom_band is not None else None,
     )
