@@ -27,7 +27,7 @@ def main():
         ctx = pipeline.prepare(f"samples/{name}.mp4")
         sig = pipeline.compute_signals(ctx, tg)
         for asp in ("9:16", "4:3"):
-            for preset in ("calm", "normal", "dynamic", "dyn_rank", "dyn_tier"):
+            for preset in ("calm", "normal", "dynamic", "dyn_score", "dyn_rank", "dyn_tier"):
                 for m in METHODS:
                     t0 = time.time()
                     plan = pipeline.make_plan(ctx, sig, asp, preset, m, a.max_upscale, overflow=a.overflow)

@@ -9,7 +9,7 @@ from vt import pipeline  # noqa: E402
 RUNS = [("solo", "auto"), ("duo", "auto"), ("group3_a", "auto"), ("group3_b", "auto"), ("group3_c", "auto"),
         ("group3_b", "2"), ("group3_c", "2")]
 MAX_UP = float(os.environ["MAX_UPSCALE"]) if os.environ.get("MAX_UPSCALE") else None
-PRESETS = ("calm", "normal", "dynamic", "dyn_rank", "dyn_tier")
+PRESETS = ("calm", "normal", "dynamic", "dyn_score", "dyn_rank", "dyn_tier")
 
 for name, tg in RUNS:
     ctx = pipeline.prepare(f"samples/{name}.mp4")

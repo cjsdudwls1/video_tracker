@@ -34,16 +34,24 @@ class Preset:
     #   "tier"  - stepped by rank, (min_rank, fraction of tilt_deg) from tilt_tiers
     tilt_mode: str = "score"
     tilt_tiers: tuple = ((0.45, 0.4), (0.75, 0.7), (0.90, 1.0))
+    # no room to tilt (crop already fills the frame):
+    #   "limit" - tilt less;  "zoom" - zoom in just enough for the tilted crop to fit
+    tilt_room: str = "limit"
+    tilt_max_zoom: float = 0.8      # "zoom": crop never shrinks below this fraction for a tilt
 
 
 PRESETS = {
     "calm": Preset("calm", 1.45, 0.20, 0.0, 1.0, 99, 0.4, 0.0, 1.0),
     "normal": Preset("normal", 1.30, 0.30, 0.10, 0.70, 1.6, 0.32, 0.0, 0.6),
-    "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.45, 0.8, 0.24, 3.0, 0.45),
+    # stepped tilt by beat rank (top 55% -> 2 deg, top 25% -> 3.5, top 10% -> 5), zooms in for room
+    "dynamic": Preset("dynamic", 1.20, 0.40, 0.18, 0.45, 0.8, 0.24, 5.0, 0.45,
+                      tilt_mode="tier", tilt_room="zoom"),
 }
-# tilt-law experiments: same zoom as dynamic, max tilt 5 deg so the difference is visible
-PRESETS["dyn_rank"] = replace(PRESETS["dynamic"], name="dyn_rank", tilt_deg=5.0, tilt_mode="rank")
-PRESETS["dyn_tier"] = replace(PRESETS["dynamic"], name="dyn_tier", tilt_deg=5.0, tilt_mode="tier")
+# earlier variants, kept for comparison
+PRESETS["dyn_score"] = replace(PRESETS["dynamic"], name="dyn_score", tilt_deg=3.0, tilt_mode="score",
+                               tilt_room="limit")
+PRESETS["dyn_rank"] = replace(PRESETS["dynamic"], name="dyn_rank", tilt_mode="rank", tilt_room="limit")
+PRESETS["dyn_tier"] = replace(PRESETS["dynamic"], name="dyn_tier", tilt_room="limit")
 
 MIN_MARGIN_V = 1.06     # subject must fit with >= 3% headroom/footroom
 MIN_MARGIN_H = 1.10     # a bit more sideways for arms
@@ -119,6 +127,16 @@ def punch_envelope(t, beats, energy_t, energy_n, p: Preset):
         events.append(dict(t=round(float(bt), 3), score=round(float(score), 3),
                            rank=round(float(rank[k]), 3), tilt=round(float(tilt_amp * p.tilt_deg), 2)))
     return env, tilt, events
+
+
+def _tilt_fit_scale(cx, cy, w, h, W, H, angle):
+    """Scale (<=1) of the crop, around its centre, so the crop rotated by `angle` stays in frame."""
+    th = np.radians(np.abs(angle))
+    ex = w / 2 * np.cos(th) + h / 2 * np.sin(th)
+    ey = w / 2 * np.sin(th) + h / 2 * np.cos(th)
+    kx = np.minimum(cx, W - cx) / np.maximum(ex, 1e-6)
+    ky = np.minimum(cy, H - cy) / np.maximum(ey, 1e-6)
+    return np.clip(np.minimum(kx, ky), 0, 1)
 
 
 def _max_tilt(cx, cy, w, h, W, H, want):
@@ -224,7 +242,19 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
 
     # ---------------- tilt ----------------
     angle = tilt_env * p.tilt_deg
-    if p.tilt_deg > 0:
+    zoom_for_tilt = np.ones(n)
+    if p.tilt_deg > 0 and p.tilt_room == "zoom":
+        k = _tilt_fit_scale(cx, cy, w, h, W, H, angle)
+        k[padded] = 1.0
+        k = np.maximum(k, p.tilt_max_zoom)
+        # follow the tilt envelope smoothly but never sit above what's needed at any frame
+        k = np.minimum(gaussian_filter1d(minimum_filter1d(k, win(0.1)), 0.03 * fps), k)
+        w, h = w * k, h * k
+        zoom_for_tilt = k
+    if p.tilt_deg > 0 and p.tilt_room == "zoom":
+        # room was made by zooming; only trim what the zoom cap couldn't cover
+        angle = np.where(padded, angle, _max_tilt(cx, cy, w, h, W, H, angle))
+    elif p.tilt_deg > 0:
         lim = np.abs(_max_tilt(cx, cy, w, h, W, H, np.full(n, p.tilt_deg)))
         lim[padded] = p.tilt_deg                     # padding is visible anyway: tilt freely
         lim = gaussian_filter1d(minimum_filter1d(lim, win(0.4)), 0.1 * fps)
@@ -236,5 +266,6 @@ def plan(info, sample_frames, union, energy, travel, beats, aspect="9:16", prese
         subject=box, h_need=h_need, h_min_res=h_min_res, h_max=h_max, punches=punches,
         res_limited=float(np.mean(h <= h_min_res + 1)), infeasible=float(np.mean(bad_x | bad_y)),
         frame_limited=float(np.mean(h >= h_max - 1)), padded=float(np.mean(padded)),
+        tilt_zoom=float(1 - zoom_for_tilt.min()),
         preset=asdict(p), method=method, aspect=aspect, max_upscale=max_upscale, overflow=overflow,
     )

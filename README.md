@@ -37,7 +37,7 @@ ffmpeg(ffprobe 포함)이 PATH에 있어야 함.
 | 옵션 | 기본값 | 의미 |
 |---|---|---|
 | `--aspect` | `9:16 4:3` | 출력 비율 (여러 개 가능, 비율별 JSON 생성) |
-| `--preset` | `normal` | `calm` / `normal` / `dynamic` / `dyn_rank` / `dyn_tier` (줌 펀치·틸트 강도, 틸트 법칙은 REPORT 참고) |
+| `--preset` | `normal` | `calm` / `normal` / `dynamic` (줌 펀치 + 비트 세기별 계단식 틸트 2/3.5/5°, 기울일 공간 없으면 줌인). 비교용: `dyn_score` `dyn_rank` `dyn_tier` |
 | `--smooth` | `l1` | `raw` `ema` `one_euro` `kalman` `deadzone` `l1` |
 | `--max-upscale` | 없음 | 크롭이 출력보다 최대 몇 배 작아도 되는지. 기본은 제한 없음, 1.0 = 업스케일 금지 (4K 원본용) |
 | `--overflow` | `pad` | 대상이 원본 프레임에 다 안 들어갈 때: `pad` = 크롭을 원본 밖까지 넓히고 흐린 배경으로 채움(아무도 안 잘림), `cut` = 프레임 안에 머물고 자름 |
