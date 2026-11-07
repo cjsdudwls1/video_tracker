@@ -6,3 +6,5 @@ samples/*.mov
 models/*.pt
 out/
 data/
+models/*.onnx
+ondevice/vendor/

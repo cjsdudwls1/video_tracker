@@ -22,7 +22,7 @@ from vt import detect, identity, pipeline  # noqa: E402
 from vt.metrics import evaluate  # noqa: E402
 from vt.video import iter_frames, probe  # noqa: E402
 
-VIDEOS = ["solo", "duo", "group3_a", "group3_b", "group3_c"]
+VIDEOS = sys.argv[1:] or ["solo", "duo", "group3_a", "group3_b", "group3_c"]
 CONFIGS = {  # name -> (model, imgsz)
     "n640": ("yolo11n-pose.pt", 640),
     "n480": ("yolo11n-pose.pt", 480),
@@ -134,7 +134,7 @@ def main():
              "| " + " | ".join(keys) + " |", "|" + "---|" * len(keys)]
     lines += ["| " + " | ".join(str(r[k]) for k in keys) + " |" for r in rows]
     os.makedirs("results", exist_ok=True)
-    with open("results/model_compare.md", "w") as f:
+    with open("results/model_compare.md" if not sys.argv[1:] else f"results/model_compare_{'_'.join(sys.argv[1:])}.md", "w") as f:
         f.write("\n".join(lines) + "\n")
     print("wrote results/model_compare.md")
 

@@ -1,0 +1,196 @@
+import { loadRuntime, analyze, makeDrafts, drawCrop, exportVideo, outputSize, aspectNum } from "./pipeline.js";
+import { displayTransform } from "./media.js";
+
+const $ = (id) => document.getElementById(id);
+const S = { file: null, A: null, targets: [], aspect: "9:16", draft: "mid", plans: null, result: null, report: {}, playing: false };
+const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
+const color = (id) => PALETTE[(id - 1) % PALETTE.length];
+const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
+const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+
+function setProgress(bar, st, frac, text) { $(bar).style.width = `${Math.round(Math.min(1, frac) * 100)}%`; $(st).textContent = text; }
+function showErr(id, e) { const el = $(id); el.hidden = false; el.textContent = `문제가 생겼어요: ${e && e.message || e}`; console.error(e); }
+
+// ---------------------------------------------------------------- device checks
+async function checkDevice() {
+  const gpu = !!(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
+  $("c-gpu").innerHTML = gpu ? '<span class="yes">있음</span>' : '<span class="no">없음 (CPU로 느리게 동작)</span>';
+  const wc = typeof VideoDecoder !== "undefined" && typeof VideoEncoder !== "undefined";
+  $("c-codecs").innerHTML = wc ? '<span class="yes">지원</span>' : '<span class="no">미지원 (이 브라우저에선 안 돼요)</span>';
+  let h264 = "미지원";
+  if (wc) {
+    const s = await VideoEncoder.isConfigSupported({ codec: "avc1.640028", width: 1080, height: 1920, bitrate: 8e6, framerate: 30, hardwareAcceleration: "prefer-hardware", avc: { format: "avc" } }).catch(() => ({ supported: false }));
+    h264 = s.supported ? "지원" : "미지원";
+  }
+  $("c-h264").innerHTML = h264 === "지원" ? '<span class="yes">지원</span>' : '<span class="no">미지원 (다른 코덱으로 저장)</span>';
+  S.report.device = { webgpu: gpu, webcodecs: wc, h264Encoder: h264 === "지원", ua: navigator.userAgent, cores: navigator.hardwareConcurrency, memoryGB: navigator.deviceMemory ?? null };
+  renderReport();
+  // start fetching the runtime in the background so analysis starts faster
+  loadRuntime((s) => { if (!S.file) $("st1").textContent = s; }).then((rt) => {
+    S.report.runtime = { backend: rt.backend, gpuError: rt.gpuError, loadMs: Math.round(rt.loadMs), warmupMs: Math.round(rt.warmupMs) };
+    if (!S.file) $("st1").textContent = `준비 완료 (${rt.backend === "webgpu" ? "GPU" : "CPU"})`;
+    renderReport();
+  }).catch((e) => showErr("err1", e));
+}
+
+// ---------------------------------------------------------------- analysis
+$("file").addEventListener("change", async (ev) => {
+  const f = ev.target.files[0]; if (!f) return;
+  S.file = f; S.A = null; S.result = null;
+  ["s-target", "s-draft", "s-export"].forEach((id) => ($(id).hidden = true));
+  $("err1").hidden = true;
+  $("fileinfo").textContent = `${f.name} · ${(f.size / 1e6).toFixed(1)}MB`;
+  try {
+    const A = await analyze(f, ({ stage, frac, fps }) => setProgress("bar1", "st1", frac, fps ? `${stage} ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(1)}프레임 분석` : stage));
+    S.A = A;
+    const big = A.identities.filter((i) => i.presence >= 0.03);
+    S.targets = A.autoTargets.slice();
+    const vidS = A.mp4.duration;
+    S.report.video = { size: `${A.mp4.W}x${A.mp4.H}`, codec: A.mp4.codec, rotation: A.mp4.rotation, fps: +A.mp4.fps.toFixed(2), seconds: +vidS.toFixed(1), frames: A.mp4.nFrames };
+    S.report.analysis = {
+      backend: A.backend, totalMs: Math.round(A.timing.analyzeMs), msPerVideoSecond: Math.round(A.timing.analyzeMs / vidS),
+      inferMsPerFrame: +A.timing.inferMsPerFrame.toFixed(1), analysedFrames: A.timing.nInfer, identityMs: Math.round(A.timing.resolveMs),
+      trackerIds: A.report.trackerIds, people: big.length, autoTargets: A.autoTargets,
+    };
+    setProgress("bar1", "st1", 1, `분석 완료 · ${fmt(A.timing.analyzeMs)} (영상 ${vidS.toFixed(0)}초) · ${big.length}명 찾음`);
+    if (big.length > 3) S.targets = [];        // groups: let the dancer choose who to follow
+    $("src").src = URL.createObjectURL(f);
+    setupPicker();
+    $("s-target").hidden = false;
+    if (S.targets.length) planAndShow(); else $("targetHint").textContent = `사람이 ${big.length}명이에요. 따라갈 사람(1~2명)을 탭해서 골라주세요.`;
+  } catch (e) { showErr("err1", e); }
+  renderReport();
+});
+
+// ---------------------------------------------------------------- target picker
+function setupPicker() {
+  const A = S.A, big = new Set(A.identities.filter((i) => i.presence >= 0.03).map((i) => i.id));
+  // the stored thumbnail where most people are visible
+  let best = A.thumbs[0], bestN = -1;
+  for (const th of A.thumbs) {
+    const n = new Set(A.dets.map((d, r) => (d.frame === th.frame && big.has(A.ident[r]) ? A.ident[r] : -1)).filter((x) => x > 0)).size;
+    if (n > bestN) { best = th; bestN = n; }
+  }
+  S.pick = best;
+  drawPicker();
+  const chips = $("chips"); chips.innerHTML = "";
+  for (const i of A.identities.filter((x) => big.has(x.id))) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "chip"; b.dataset.id = i.id;
+    b.textContent = `#${i.id} · ${Math.round(i.presence * 100)}%`;
+    b.addEventListener("click", () => toggleTarget(i.id));
+    chips.appendChild(b);
+  }
+  syncChips();
+}
+function pickerBoxes() {
+  const A = S.A, lb = A.lb, k = 640 / lb.size;
+  return A.dets.map((d, r) => ({ d, id: A.ident[r] })).filter((x) => x.d.frame === S.pick.frame && x.id > 0)
+    .map(({ d, id }) => ({ id, b: d.box.map((v, j) => (v * lb.r + (j % 2 ? lb.top : lb.left)) * k) }));
+}
+function drawPicker() {
+  const cv = $("picker"), ctx = cv.getContext("2d");
+  ctx.drawImage(S.pick.bitmap, 0, 0, 640, 640);
+  for (const { id, b } of pickerBoxes()) {
+    const on = S.targets.includes(id);
+    ctx.lineWidth = on ? 5 : 2; ctx.strokeStyle = on ? "#ff4d6d" : "rgba(255,255,255,.75)";
+    ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+    ctx.font = "bold 22px sans-serif"; ctx.fillStyle = on ? "#ff4d6d" : "#fff";
+    ctx.fillText(`#${id}`, b[0] + 4, b[1] + 24);
+  }
+}
+$("picker").addEventListener("click", (ev) => {
+  if (!S.A) return;
+  const r = ev.target.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * 640, y = ((ev.clientY - r.top) / r.height) * 640;
+  const hits = pickerBoxes().filter(({ b }) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]).sort((a, c) => (a.b[2] - a.b[0]) * (a.b[3] - a.b[1]) - (c.b[2] - c.b[0]) * (c.b[3] - c.b[1]));
+  if (hits.length) toggleTarget(hits[0].id);
+});
+function toggleTarget(id) {
+  S.targets = S.targets.includes(id) ? S.targets.filter((x) => x !== id) : [...S.targets, id];
+  drawPicker(); syncChips();
+  if (S.targets.length) planAndShow(); else ["s-draft", "s-export"].forEach((x) => ($(x).hidden = true));
+}
+function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", S.targets.includes(+c.dataset.id))); }
+
+// ---------------------------------------------------------------- drafts + preview
+function planAndShow() {
+  const P = makeDrafts(S.A, S.targets, S.aspect);
+  S.plans = P;
+  S.report.planning = { aspect: S.aspect, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
+  $("s-draft").hidden = false; $("s-export").hidden = false;
+  sizePreview(); drawPreview(); renderReport();
+}
+function seg(id, key, after) {
+  $(id).addEventListener("click", (e) => {
+    const b = e.target.closest("button"); if (!b) return;
+    $(id).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+    S[key] = b.dataset.v; after();
+  });
+}
+seg("segDraft", "draft", () => drawPreview());
+seg("segAspect", "aspect", () => planAndShow());
+function sizePreview() {
+  const [ow, oh] = outputSize(S.aspect, S.A.mp4.W, S.A.mp4.H), s = Math.min(1, 720 / oh);
+  $("preview").width = Math.round(ow * s); $("preview").height = Math.round(oh * s);
+}
+function drawPreview() {
+  const v = $("src"), A = S.A; if (!A || !S.plans || !v.videoWidth) return;
+  const plan = S.plans.drafts[S.draft], i = Math.min(Math.round(v.currentTime * A.mp4.fps), plan.cx.length - 1);
+  const cv = $("preview"), ctx = cv.getContext("2d");
+  // <video> already shows the display orientation in current browsers; fall back to rotating it
+  const D = v.videoWidth === A.mp4.W ? [1, 0, 0, 1, 0, 0] : displayTransform(A.mp4);
+  drawCrop(ctx, v, D, A.mp4.W, A.mp4.H, { cx: plan.cx[i], cy: plan.cy[i], w: plan.w[i], h: plan.h[i] }, cv.width, cv.height);
+  $("ptime").textContent = `${mmss(v.currentTime)} / ${mmss(A.mp4.duration)}`;
+}
+$("src").addEventListener("loadeddata", drawPreview);
+$("src").addEventListener("seeked", drawPreview);
+$("play").addEventListener("click", async () => {
+  const v = $("src");
+  if (S.playing) { v.pause(); S.playing = false; $("play").textContent = "▶ 재생"; return; }
+  v.muted = false;
+  try { await v.play(); } catch { v.muted = true; await v.play(); }
+  S.playing = true; $("play").textContent = "❚❚ 멈춤";
+  const loop = () => { if (!S.playing) return; drawPreview(); if (v.ended) { S.playing = false; $("play").textContent = "▶ 재생"; return; } requestAnimationFrame(loop); };
+  loop();
+});
+
+// ---------------------------------------------------------------- export + save
+$("exportBtn").addEventListener("click", async () => {
+  if (!S.A || !S.plans) return;
+  $("err2").hidden = true; $("saveBtn").hidden = true; $("resultStage").hidden = true;
+  $("exportBtn").disabled = true;
+  if (S.playing) $("play").click();
+  try {
+    const R = await exportVideo(S.A, S.plans.drafts[S.draft], S.aspect, ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
+    S.result = R;
+    S.report.export = { draft: S.draft, aspect: S.aspect, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
+    $("result").src = URL.createObjectURL(R.blob);
+    $("resultStage").hidden = false; $("saveBtn").hidden = false;
+  } catch (e) { showErr("err2", e); }
+  $("exportBtn").disabled = false;
+  renderReport();
+});
+$("saveBtn").addEventListener("click", async () => {
+  if (!S.result) return;
+  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${S.aspect.replace(":", "x")}_${S.draft}.mp4`;
+  const dl = window.claude?.use ? await window.claude.use("downloads").catch(() => null) : null;
+  if (dl) {
+    try { await dl.save({ filename: name, data: S.result.blob }); $("st2").textContent = "저장했어요"; }
+    catch (e) { $("st2").textContent = e.code === "declined" ? "저장을 취소했어요" : `저장하지 못했어요 (${e.code || e.message})`; }
+    return;
+  }
+  const a = document.createElement("a");           // outside the claude.ai viewer (local testing)
+  a.href = URL.createObjectURL(S.result.blob); a.download = name; a.click();
+});
+
+// ---------------------------------------------------------------- report
+function renderReport() { $("report").textContent = JSON.stringify(S.report, null, 2); }
+$("copyBtn").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText($("report").textContent); $("copyBtn").textContent = "복사했어요"; }
+  catch { const r = document.createRange(); r.selectNodeContents($("report")); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $("copyBtn").textContent = "선택해 뒀어요. 길게 눌러 복사하세요"; }
+  setTimeout(() => ($("copyBtn").textContent = "측정 결과 복사"), 2500);
+});
+
+window.__vt = S;           // for automated tests
+checkDevice();
