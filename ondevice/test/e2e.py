@@ -13,8 +13,9 @@ targets = [int(x) for x in sys.argv[4].split(",")] if len(sys.argv) > 4 else Non
 os.makedirs(out, exist_ok=True)
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path="/opt/pw-browsers/chromium-1194/chrome-linux/chrome",
-                          args=["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader",
-                                "--autoplay-policy=no-user-gesture-required"])
+                          # E2E_GPU=1: software WebGPU (very slow, and <video> -> canvas draws black there)
+                          args=(["--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-angle=swiftshader"]
+                                if os.environ.get("E2E_GPU") else []) + ["--autoplay-policy=no-user-gesture-required"])
     page = b.new_page(viewport={"width": 412, "height": 915}, device_scale_factor=2)
     logs = []
     page.on("console", lambda m: logs.append(f"{m.type}: {m.text}"))
@@ -33,7 +34,11 @@ with sync_playwright() as p:
             for t in targets:
                 page.click(f".chip[data-id='{t}']")
         page.wait_for_function("window.__vt.plans", timeout=120000)
-        time.sleep(1.0)
+        time.sleep(1.5)
+        lit = """(id) => { const c = document.getElementById(id), d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+                   let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] + d[i+1] + d[i+2] > 30) n++; return +(n / (d.length / 4)).toFixed(3); }"""
+        print("non-black fraction: picker", page.evaluate(lit, "picker"), "preview", page.evaluate(lit, "preview"),
+              "video", page.evaluate("[document.getElementById('src').videoWidth, document.getElementById('src').readyState]"))
         page.screenshot(path=f"{out}/1_after_analysis.png", full_page=True)
         page.click("#exportBtn")
         page.wait_for_function("window.__vt.report.export || !document.getElementById('err2').hidden", timeout=1800000, polling=1000)

@@ -37,7 +37,9 @@ export async function loadRuntime(onStatus = () => {}) {
   const highs = await highsMod.default({ wasmBinary: highsWasm });
   onStatus("AI 모델 준비 중");
   let session = null, backend = null, gpuError = null;
-  const hasGpu = !!(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
+  // ?backend=wasm forces the CPU path (testing; software-emulated WebGPU is slower than WASM)
+  const forced = new URLSearchParams(location.search).get("backend");
+  const hasGpu = forced !== "wasm" && !!(navigator.gpu && (await navigator.gpu.requestAdapter().catch(() => null)));
   if (hasGpu) {
     try { session = await ort.InferenceSession.create(model, { executionProviders: ["webgpu"], graphOptimizationLevel: "all" }); backend = "webgpu"; }
     catch (e) { gpuError = String(e && e.message || e).slice(0, 160); }

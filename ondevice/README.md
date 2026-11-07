@@ -1,0 +1,40 @@
+# 온디바이스 리프레임 (서버 없는 버전, 프로토타입)
+
+분석(포즈 검출 → 추적 → 사람 구분 → 카메라 경로)과 내보내기(크롭 → 인코딩)를 **전부 폰 브라우저 안에서** 한다.
+영상은 어디에도 업로드되지 않는다. 필요한 건 정적 파일 호스팅뿐.
+
+- AI: YOLO11n-pose (ONNX Runtime Web, WebGPU가 있으면 GPU, 없으면 WASM/CPU)
+- 영상: WebCodecs 하드웨어 디코드/인코드 (H.264 우선), 원본 오디오 그대로 복사
+- 카메라 경로: HiGHS(wasm) — 서버판(scipy)과 같은 솔버라 결과가 같음
+- 코드: `core/` = 서버판 Python을 그대로 옮긴 순수 로직 (`test/compare.mjs`로 Python과 대조 검증)
+
+## PC에서 띄우고 폰으로 열기
+
+```bash
+git pull
+ondevice/fetch_vendor.sh                 # 라이브러리 받기 (npm 필요, 처음 한 번)
+python ondevice/test/serve.py 8765       # http://localhost:8765
+```
+
+폰은 **HTTPS 주소**로 열어야 한다 (WebGPU·WebCodecs는 보안 연결에서만 켜짐). 방법 두 가지:
+
+1. **Cloudflare 임시 터널 (추천, 계정 불필요)**
+   `cloudflared tunnel --url http://localhost:8765` → 출력되는 `https://….trycloudflare.com` 주소를 폰에서 연다.
+   (설치: Windows `winget install Cloudflare.cloudflared`, Mac `brew install cloudflared`)
+2. **같은 와이파이 + 크롬 플래그 (갤럭시 크롬만)**
+   폰 크롬에서 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → `http://<PC의 IP>:8765` 입력 → 다시 시작.
+   PC 쪽은 `serve.py`가 127.0.0.1에만 열리므로 이 방법을 쓸 땐 `0.0.0.0`으로 바꿔서 실행.
+
+## 테스트
+
+```bash
+node ondevice/test/compare.mjs duo <highs.mjs 경로>       # JS 포팅 vs Python (experiments/export_for_js.py 먼저)
+python ondevice/test/e2e.py "http://127.0.0.1:8765/?backend=wasm" <영상.mp4> <결과폴더> [따라갈 id]
+```
+`?backend=wasm`은 GPU 대신 CPU로 강제(테스트용). 헤드리스 크로미움은 H.264를 못 열어서 테스트 영상은 VP9로 변환해 쓴다.
+
+## 알려진 한계
+
+- 첫 실행 때 약 40MB(AI 런타임 + 모델)를 받는다. 이후엔 브라우저 캐시.
+- 아이폰은 iOS 26(사파리) 이상에서 GPU 사용. 그보다 낮으면 CPU로 느리게 동작.
+- 효과(줌 펀치/틸트)와 키프레임 편집은 아직 서버판 편집기에만 있음 — 이 페이지는 속도·품질 측정용.

@@ -16,7 +16,7 @@ class H(http.server.SimpleHTTPRequestHandler):
         super().__init__(*a, directory=ROOT, **k)
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path.split("?")[0] in ("/", "/index.html"):
             body = SKELETON.replace("{}", open(os.path.join(ROOT, "index.html"), encoding="utf8").read()).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")

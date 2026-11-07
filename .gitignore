@@ -7,4 +7,5 @@ models/*.pt
 out/
 data/
 models/*.onnx
-ondevice/vendor/
+ondevice/vendor/*
+!ondevice/vendor/pose.onnx
