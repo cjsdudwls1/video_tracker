@@ -26,6 +26,12 @@ class H(http.server.SimpleHTTPRequestHandler):
             return
         return super().do_GET()
 
+    def end_headers(self):
+        # cross-origin isolation: without these two headers the browser disables WASM threads
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        super().end_headers()
+
     def log_message(self, *a):
         pass
 

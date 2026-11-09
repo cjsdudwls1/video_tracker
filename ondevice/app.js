@@ -8,6 +8,12 @@ const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
 const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 
+const roundAll = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.round(v)]));
+// long jobs die when the phone screen turns off; best effort, unsupported browsers just skip it
+let wake = null;
+async function keepAwake() { try { wake = await navigator.wakeLock?.request("screen"); } catch { wake = null; } }
+function releaseAwake() { wake?.release().catch(() => {}); wake = null; }
+
 function setProgress(bar, st, frac, text) { $(bar).style.width = `${Math.round(Math.min(1, frac) * 100)}%`; $(st).textContent = text; }
 function showErr(id, e) { const el = $(id); el.hidden = false; el.textContent = `문제가 생겼어요: ${e && e.message || e}`; console.error(e); }
 
@@ -27,7 +33,7 @@ async function checkDevice() {
   renderReport();
   // start fetching the runtime in the background so analysis starts faster
   loadRuntime((s) => { if (!S.file) $("st1").textContent = s; }).then((rt) => {
-    S.report.runtime = { backend: rt.backend, gpuError: rt.gpuError, loadMs: Math.round(rt.loadMs), warmupMs: Math.round(rt.warmupMs) };
+    S.report.runtime = { backend: rt.backend, threads: rt.threads, inputSize: rt.size, crossOriginIsolated: rt.isolated, gpuError: rt.gpuError, loadMs: Math.round(rt.loadMs), warmupMs: Math.round(rt.warmupMs) };
     if (!S.file) $("st1").textContent = `준비 완료 (${rt.backend === "webgpu" ? "GPU" : "CPU"})`;
     renderReport();
   }).catch((e) => showErr("err1", e));
@@ -40,6 +46,7 @@ $("file").addEventListener("change", async (ev) => {
   ["s-target", "s-draft", "s-export"].forEach((id) => ($(id).hidden = true));
   $("err1").hidden = true;
   $("fileinfo").textContent = `${f.name} · ${(f.size / 1e6).toFixed(1)}MB`;
+  await keepAwake();
   try {
     const A = await analyze(f, ({ stage, frac, fps }) => setProgress("bar1", "st1", frac, fps ? `${stage} ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(1)}프레임 분석` : stage));
     S.A = A;
@@ -49,6 +56,7 @@ $("file").addEventListener("change", async (ev) => {
     S.report.video = { size: `${A.mp4.W}x${A.mp4.H}`, codec: A.mp4.codec, rotation: A.mp4.rotation, fps: +A.mp4.fps.toFixed(2), seconds: +vidS.toFixed(1), frames: A.mp4.nFrames };
     S.report.analysis = {
       backend: A.backend, totalMs: Math.round(A.timing.analyzeMs), msPerVideoSecond: Math.round(A.timing.analyzeMs / vidS),
+      breakdownMs: roundAll(A.timing.breakdownMs),
       inferMsPerFrame: +A.timing.inferMsPerFrame.toFixed(1), analysedFrames: A.timing.nInfer, identityMs: Math.round(A.timing.resolveMs),
       trackerIds: A.report.trackerIds, people: big.length, autoTargets: A.autoTargets,
     };
@@ -59,6 +67,7 @@ $("file").addEventListener("change", async (ev) => {
     $("s-target").hidden = false;
     if (S.targets.length) planAndShow(); else $("targetHint").textContent = `사람이 ${big.length}명이에요. 따라갈 사람(1~2명)을 탭해서 골라주세요.`;
   } catch (e) { showErr("err1", e); }
+  releaseAwake();
   renderReport();
 });
 
@@ -160,14 +169,16 @@ $("exportBtn").addEventListener("click", async () => {
   $("err2").hidden = true; $("saveBtn").hidden = true; $("resultStage").hidden = true;
   $("exportBtn").disabled = true;
   if (S.playing) $("play").click();
+  await keepAwake();
   try {
     const R = await exportVideo(S.A, S.plans.drafts[S.draft], S.aspect, ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
     S.result = R;
-    S.report.export = { draft: S.draft, aspect: S.aspect, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    S.report.export = { draft: S.draft, aspect: S.aspect, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
     setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
     $("result").src = URL.createObjectURL(R.blob);
     $("resultStage").hidden = false; $("saveBtn").hidden = false;
   } catch (e) { showErr("err2", e); }
+  releaseAwake();
   $("exportBtn").disabled = false;
   renderReport();
 });

@@ -25,6 +25,17 @@ python ondevice/test/serve.py 8765       # http://localhost:8765
    폰 크롬에서 `chrome://flags/#unsafely-treat-insecure-origin-as-secure` → `http://<PC의 IP>:8765` 입력 → 다시 시작.
    PC 쪽은 `serve.py`가 127.0.0.1에만 열리므로 이 방법을 쓸 땐 `0.0.0.0`으로 바꿔서 실행.
 
+**다른 곳에 호스팅할 때:** CPU 멀티스레드를 쓰려면 페이지에 `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp` 헤더가 있어야 한다(`serve.py`는 이미 붙임). 없으면 동작은 하지만 1스레드로 떨어져 분석이 느려진다.
+
+## 측정용 URL 옵션
+
+| 옵션 | 뜻 |
+|---|---|
+| `?threads=N` | WASM 스레드 수 (기본 `min(4, 코어 수)`, 교차 출처 격리일 때만) |
+| `?size=480` | 입력 480 모델(`vendor/pose480.onnx`). 빠르지만 멀리 있는 작은 사람을 놓칠 수 있음 |
+| `?latency=realtime` | 인코더 지연 모드 변경 |
+| `?backend=wasm` | GPU 대신 CPU 강제 |
+
 ## 테스트
 
 ```bash
