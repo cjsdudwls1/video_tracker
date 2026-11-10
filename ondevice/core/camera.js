@@ -19,7 +19,8 @@ export const aspectNum = (a) => { const [x, y] = a.split(":").map(Number); retur
 
 export function outputSize(aspect, W, H) {
   const a = aspectNum(aspect), hMax = Math.min(H, W / a);
-  const oh = Math.floor(Math.min(DEFAULT_OUT_H[aspect] || 1080, hMax) / 2) * 2;
+  // any other "w:h" (the source's own ratio): long side 1920
+  const oh = Math.floor(Math.min(DEFAULT_OUT_H[aspect] || (a < 1 ? 1920 : Math.round(1920 / a)), hMax) / 2) * 2;
   return [Math.round((oh * a) / 2) * 2, oh];
 }
 

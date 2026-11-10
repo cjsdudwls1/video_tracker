@@ -1,8 +1,8 @@
-import { loadRuntime, analyze, makeDrafts, drawCrop, exportVideo, outputSize, aspectNum } from "./pipeline.js";
+import { loadRuntime, analyze, makeDrafts, layoutPlan, drawCrop, exportVideo, outputSize, aspectNum } from "./pipeline.js";
 import { displayTransform } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
-const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", draft: "mid", plans: null, result: null, report: {}, playing: false };
+const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false };
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
@@ -122,10 +122,21 @@ function toggleTarget(id) {
 function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", S.targets.includes(+c.dataset.id))); }
 
 // ---------------------------------------------------------------- drafts + preview
+// "orig" = the source's own display ratio
+const aspectOf = () => (S.aspect === "orig" ? `${S.A.mp4.W}:${S.A.mp4.H}` : S.aspect);
+const aspectTag = () => (S.aspect === "orig" ? "orig" : S.aspect.replace(":", "x"));
+function curPlan() {
+  S.cur = layoutPlan(S.plans.drafts[S.draft], S.layout, aspectOf(), S.A.mp4.W, S.A.mp4.H);
+  // fit ignores size and movement; a still camera ignores movement
+  $("segFraming").querySelectorAll("button").forEach((b) => (b.disabled = S.layout === "fit"));
+  $("segDraft").querySelectorAll("button").forEach((b) => (b.disabled = S.layout !== "fill"));
+}
 function planAndShow() {
-  const P = makeDrafts(S.A, S.targets, S.aspect, null, S.framing);
-  S.plans = P;
-  S.report.planning = { aspect: S.aspect, framing: S.framing, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
+  $("origRatio").textContent = `${(S.A.mp4.W / S.A.mp4.H).toFixed(2)} : 1`;
+  $("segAspect").querySelector('[data-v="orig"] i').style.setProperty("--a", (S.A.mp4.W / S.A.mp4.H).toFixed(4));
+  const P = makeDrafts(S.A, S.targets, aspectOf(), null, S.framing);
+  S.plans = P; curPlan();
+  S.report.planning = { aspect: aspectOf(), layout: S.layout, framing: S.framing, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
   $("s-draft").hidden = false; $("s-export").hidden = false;
   sizePreview(); drawPreview(); renderReport();
 }
@@ -136,16 +147,17 @@ function seg(id, key, after) {
     S[key] = b.dataset.v; after();
   });
 }
-seg("segDraft", "draft", () => drawPreview());
+seg("segDraft", "draft", () => { curPlan(); drawPreview(); });
+seg("segLayout", "layout", () => { curPlan(); drawPreview(); });
 seg("segAspect", "aspect", () => planAndShow());
 seg("segFraming", "framing", () => planAndShow());
 function sizePreview() {
-  const [ow, oh] = outputSize(S.aspect, S.A.mp4.W, S.A.mp4.H), s = Math.min(1, 720 / oh);
+  const [ow, oh] = outputSize(aspectOf(), S.A.mp4.W, S.A.mp4.H), s = Math.min(1, 720 / oh);
   $("preview").width = Math.round(ow * s); $("preview").height = Math.round(oh * s);
 }
 function drawPreview() {
-  const v = $("src"), A = S.A; if (!A || !S.plans || !v.videoWidth) return;
-  const plan = S.plans.drafts[S.draft], i = Math.min(Math.round(v.currentTime * A.mp4.fps), plan.cx.length - 1);
+  const v = $("src"), A = S.A; if (!A || !S.cur || !v.videoWidth) return;
+  const plan = S.cur, i = Math.min(Math.round(v.currentTime * A.mp4.fps), plan.cx.length - 1);
   const cv = $("preview"), ctx = cv.getContext("2d");
   // <video> already shows the display orientation in current browsers; fall back to rotating it
   const D = v.videoWidth === A.mp4.W ? [1, 0, 0, 1, 0, 0] : displayTransform(A.mp4);
@@ -172,9 +184,9 @@ $("exportBtn").addEventListener("click", async () => {
   if (S.playing) $("play").click();
   await keepAwake();
   try {
-    const R = await exportVideo(S.A, S.plans.drafts[S.draft], S.aspect, ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
+    const R = await exportVideo(S.A, S.cur, aspectOf(), ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
     S.result = R;
-    S.report.export = { draft: S.draft, aspect: S.aspect, framing: S.framing, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    S.report.export = { draft: S.draft, aspect: aspectOf(), layout: S.layout, framing: S.framing, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
     setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
     $("result").src = URL.createObjectURL(R.blob);
     $("resultStage").hidden = false; $("saveBtn").hidden = false;
@@ -185,7 +197,7 @@ $("exportBtn").addEventListener("click", async () => {
 });
 $("saveBtn").addEventListener("click", async () => {
   if (!S.result) return;
-  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${S.aspect.replace(":", "x")}_${S.framing}_${S.draft}.mp4`;
+  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${aspectTag()}_${S.layout}_${S.framing}_${S.draft}.mp4`;
   const dl = window.claude?.use ? await window.claude.use("downloads").catch(() => null) : null;
   if (dl) {
     try { await dl.save({ filename: name, data: S.result.blob }); $("st2").textContent = "저장했어요"; }

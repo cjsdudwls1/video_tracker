@@ -41,6 +41,11 @@ button:disabled { opacity: .45; cursor: default; }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .seg button { flex: 1; border: 0; border-radius: 0; padding: 9px 6px; color: var(--muted); }
 .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); font-weight: 600; }
+.lbl { font-size: 13px; color: var(--muted); margin: 4px 0 -4px; }
+.tiles button { flex-direction: column; gap: 5px; padding: 10px 2px 8px; font-size: 12px; font-variant-numeric: tabular-nums; min-width: 0; line-height: 1.2; }
+.tiles i { display: block; border: 2px solid currentColor; border-radius: 3px; box-sizing: border-box;
+  width: min(30px, calc(22px * var(--a))); height: min(22px, calc(30px / var(--a))); }
+.tiles small { font-size: 10px; opacity: .8; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row > * { flex: 1 1 auto; }
 .stage { background: var(--stage); border-radius: 10px; display: flex; justify-content: center; align-items: center; min-height: 200px; overflow: hidden; }
@@ -89,22 +94,32 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
 
   <section id="s-draft" aria-labelledby="h-draft" hidden>
     <h2 id="h-draft"><span class="n">3</span>초안 미리보기</h2>
-    <div class="seg" role="group" aria-label="카메라 움직임" id="segDraft">
-      <button type="button" data-v="low">움직임 적게</button>
-      <button type="button" data-v="mid" aria-pressed="true">보통</button>
-      <button type="button" data-v="high">많이</button>
+    <p class="lbl" id="l-aspect">화면 비율</p>
+    <div class="seg tiles" role="group" aria-labelledby="l-aspect" id="segAspect">
+      <button type="button" data-v="orig"><i style="--a:0.5625"></i><span>원본<br><small id="origRatio"></small></span></button>
+      <button type="button" data-v="9:16" aria-pressed="true"><i style="--a:0.5625"></i>9:16</button>
+      <button type="button" data-v="4:5"><i style="--a:0.8"></i>4:5</button>
+      <button type="button" data-v="1:1"><i style="--a:1"></i>1:1</button>
+      <button type="button" data-v="4:3"><i style="--a:1.3333"></i>4:3</button>
+      <button type="button" data-v="16:9"><i style="--a:1.7778"></i>16:9</button>
     </div>
-    <div class="seg" role="group" aria-label="비율" id="segAspect">
-      <button type="button" data-v="9:16" aria-pressed="true">9:16</button>
-      <button type="button" data-v="4:5">4:5</button>
-      <button type="button" data-v="1:1">1:1</button>
-      <button type="button" data-v="4:3">4:3</button>
-      <button type="button" data-v="16:9">16:9</button>
+    <p class="lbl" id="l-layout">영상 배치</p>
+    <div class="seg" role="group" aria-labelledby="l-layout" id="segLayout">
+      <button type="button" data-v="fill" aria-pressed="true">채움 · 따라가기</button>
+      <button type="button" data-v="fit">끼움 · 전체</button>
+      <button type="button" data-v="center">가운데 · 고정</button>
     </div>
-    <div class="seg" role="group" aria-label="화면 크기" id="segFraming">
+    <p class="lbl" id="l-framing">화면 크기</p>
+    <div class="seg" role="group" aria-labelledby="l-framing" id="segFraming">
       <button type="button" data-v="close">가깝게</button>
       <button type="button" data-v="normal" aria-pressed="true">보통</button>
       <button type="button" data-v="wide">넓게</button>
+    </div>
+    <p class="lbl" id="l-draft">카메라 움직임</p>
+    <div class="seg" role="group" aria-labelledby="l-draft" id="segDraft">
+      <button type="button" data-v="low">적게</button>
+      <button type="button" data-v="mid" aria-pressed="true">보통</button>
+      <button type="button" data-v="high">많이</button>
     </div>
     <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas></div>
     <div class="row">

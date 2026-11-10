@@ -6,6 +6,7 @@ import { ByteTracker } from "./core/tracker.js";
 import { describe, overlapRatio } from "./core/appearance.js";
 import { resolve, autoTargets } from "./core/identity.js";
 import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum, FRAMING } from "./core/camera.js";
+import { median } from "./core/util.js";
 import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio } from "./media.js";
 
 const ANALYSIS_FPS = 10;
@@ -128,6 +129,21 @@ export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") 
     out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs, tune: TUNE[draft] });
   }
   return { drafts: out, zoom: z, aspect, framing, planMs: performance.now() - t0 };
+}
+
+/**
+ * Placement of the video in the output frame (like phone editors):
+ *  fill   = the tracked crop as planned (default)
+ *  fit    = the whole source inside the frame, blurred copy behind it (drawCrop pads anything outside)
+ *  center = a still camera at the plan's typical framing (no movement)
+ */
+export function layoutPlan(plan, layout, aspect, W, H) {
+  if (!layout || layout === "fill") return plan;
+  const n = plan.cx.length, a = aspectNum(aspect), f = (v) => new Float64Array(n).fill(v);
+  if (layout === "fit") { const h = Math.max(H, W / a); return { ...plan, cx: f(W / 2), cy: f(H / 2), w: f(h * a), h: f(h) }; }
+  const h = median(plan.h), w = h * a;
+  const cl = (v, sz, F) => (sz >= F ? F / 2 : Math.min(Math.max(v, sz / 2), F - sz / 2));
+  return { ...plan, cx: f(cl(median(plan.cx), w, W)), cy: f(cl(median(plan.cy), h, H)), w: f(w), h: f(h) };
 }
 
 /** Draw one output frame: crop (display px) of `src` (VideoFrame in coded orientation, or a
