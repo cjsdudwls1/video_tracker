@@ -5,7 +5,7 @@ import { letterbox, toTensorData, decode as decodeYolo, INPUT } from "./core/yol
 import { ByteTracker } from "./core/tracker.js";
 import { describe, overlapRatio } from "./core/appearance.js";
 import { resolve, autoTargets } from "./core/identity.js";
-import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum } from "./core/camera.js";
+import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum, FRAMING } from "./core/camera.js";
 import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio } from "./media.js";
 
 const ANALYSIS_FPS = 10;
@@ -114,17 +114,20 @@ export async function analyze(blob, onProgress = () => {}) {
   };
 }
 
-/** Camera drafts for the chosen targets. zoom: null = automatic. */
-export function makeDrafts(A, targets, aspect, zoom = null) {
+// On-device only (server parity tests use DRAFTS as is): "high" also breathes in and out more.
+const TUNE = { high: { travel: 0.8, band: 0.25 } };
+
+/** Camera drafts for the chosen targets. zoom: null = automatic from `framing` (close/normal/wide). */
+export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
   const { mp4, dets, ident, sampleFrames } = A;
   const union = targetBoxes(dets, ident, targets, sampleFrames, mp4.fps);
   const travel = travelSpeed(union, sampleFrames.map((f) => f / mp4.fps));
-  const z = zoom || autoZoom(union, aspect, mp4.W, mp4.H);
+  const z = zoom || autoZoom(union, aspect, mp4.W, mp4.H, FRAMING[framing]);
   const t0 = performance.now(), out = {};
   for (const draft of ["low", "mid", "high"]) {
-    out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs });
+    out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs, tune: TUNE[draft] });
   }
-  return { drafts: out, zoom: z, aspect, planMs: performance.now() - t0 };
+  return { drafts: out, zoom: z, aspect, framing, planMs: performance.now() - t0 };
 }
 
 /** Draw one output frame: crop (display px) of `src` (VideoFrame in coded orientation, or a

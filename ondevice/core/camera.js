@@ -10,8 +10,10 @@ export const DRAFTS = {
   mid: { base: 1.3, travel: 0.3, sizeSigma: 0.8, stiffness: 1.0, band: 0.05 },
   high: { base: 1.3, travel: 0.55, sizeSigma: 0.35, stiffness: 0.35, band: 0.10 },
 };
-const DEFAULT_OUT_H = { "9:16": 1920, "4:3": 1080 };
+const DEFAULT_OUT_H = { "9:16": 1920, "4:5": 1350, "1:1": 1080, "4:3": 1080, "16:9": 1080 };
 const AUTO_ZOOM_MARGIN = 1.3;
+// On-device framing choice: room around the dancers (1.3 = server default). wide = no zoom at all.
+export const FRAMING = { close: 1.3, normal: 1.7, wide: null };
 
 export const aspectNum = (a) => { const [x, y] = a.split(":").map(Number); return x / y; };
 
@@ -75,11 +77,12 @@ export function travelSpeed(union, ts) {
   return gaussian1d(v, Math.max(1, 0.4 / median(dt)));
 }
 
-export function autoZoom(union, aspect, W, H) {
+export function autoZoom(union, aspect, W, H, margin = AUTO_ZOOM_MARGIN) {
   const a = aspectNum(aspect), v = [];
   for (let s = 0; s < union[0].length; s++) if (!Number.isNaN(union[0][s])) v.push(Math.max(union[3][s] - union[1][s], (union[2][s] - union[0][s]) / a));
   if (!v.length) return 1.0;
-  return Math.round((Math.min(H, W / a) / (median(v) * AUTO_ZOOM_MARGIN)) * 100) / 100;
+  if (!margin) return 1.0;
+  return Math.max(1.0, Math.round((Math.min(H, W / a) / (median(v) * margin)) * 100) / 100);
 }
 
 /**
@@ -122,8 +125,8 @@ export function l1Path(highs, x, fps, lo, hi, { wc = 1.0, w1 = 0.25, w2 = 0.04, 
  * One automatic draft (low / mid / high) for one aspect, zoom-locked around `zoom`.
  * Returns per-frame {cx, cy, w, h} in source display pixels + metadata.
  */
-export function planDraft({ union, travel, sampleFrames, fps, nFrames, W, H, aspect, draft, zoom, highs }) {
-  const p = DRAFTS[draft], a = aspectNum(aspect), n = nFrames;
+export function planDraft({ union, travel, sampleFrames, fps, nFrames, W, H, aspect, draft, zoom, highs, tune = null }) {
+  const p = { ...DRAFTS[draft], ...(tune || {}) }, a = aspectNum(aspect), n = nFrames;
   const t = Float64Array.from({ length: n }, (_, i) => i / fps), st = sampleFrames.map((f) => f / fps);
   const ok = []; for (let s = 0; s < st.length; s++) if (!Number.isNaN(union[0][s])) ok.push(s);
   const box = ok.length ? union.map((col) => interp(t, ok.map((s) => st[s]), ok.map((s) => col[s])))
@@ -140,6 +143,7 @@ export function planDraft({ union, travel, sampleFrames, fps, nFrames, W, H, asp
   const base = hMax / zoom, med = median(hDyn);
   let h = hDyn.map((v) => base * Math.min(Math.max(v / med, 1 - p.band), 1 + p.band));
   if (p.band > 0) h = gaussian1d(h, 0.1 * fps);
+  h = h.map((v) => Math.min(v, hMax));             // never ask for a crop larger than the frame
   const w = h.map((v) => v * a);
 
   const flo = (sz, F) => sz.map((v) => Math.min(v / 2, F - v / 2)), fhi = (sz, F) => sz.map((v) => Math.max(v / 2, F - v / 2));

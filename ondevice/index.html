@@ -96,7 +96,15 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
     </div>
     <div class="seg" role="group" aria-label="비율" id="segAspect">
       <button type="button" data-v="9:16" aria-pressed="true">9:16</button>
+      <button type="button" data-v="4:5">4:5</button>
+      <button type="button" data-v="1:1">1:1</button>
       <button type="button" data-v="4:3">4:3</button>
+      <button type="button" data-v="16:9">16:9</button>
+    </div>
+    <div class="seg" role="group" aria-label="화면 크기" id="segFraming">
+      <button type="button" data-v="close">가깝게</button>
+      <button type="button" data-v="normal" aria-pressed="true">보통</button>
+      <button type="button" data-v="wide">넓게</button>
     </div>
     <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas></div>
     <div class="row">

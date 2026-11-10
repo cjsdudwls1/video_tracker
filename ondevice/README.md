@@ -36,6 +36,12 @@ python ondevice/test/serve.py 8765       # http://localhost:8765
 | `?latency=realtime` | 인코더 지연 모드 변경 |
 | `?backend=wasm` | GPU 대신 CPU 강제 |
 
+## 초안 옵션 (3단계 화면)
+
+- 비율: 9:16 · 4:5 · 1:1 · 4:3 · 16:9
+- 화면 크기: 가깝게(사람 주변 여백 1.3배, 서버판 기본값) · 보통(1.7배, 기본) · 넓게(줌 없음, 고른 비율로 자를 수 있는 가장 넓은 화면). 어느 쪽이든 원본보다 크게 잘라내지는 않음(줌 ≥ 1).
+- 움직임 "많이": 이 페이지에서만 travel 0.8 · 줌 폭 ±25%로 더 키움(`pipeline.js` `TUNE`). `core/camera.js`의 `DRAFTS`는 서버판과 같은 값 그대로라 `compare.mjs` 대조에 영향 없음.
+
 ## 테스트
 
 ```bash

@@ -2,7 +2,7 @@ import { loadRuntime, analyze, makeDrafts, drawCrop, exportVideo, outputSize, as
 import { displayTransform } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
-const S = { file: null, A: null, targets: [], aspect: "9:16", draft: "mid", plans: null, result: null, report: {}, playing: false };
+const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", draft: "mid", plans: null, result: null, report: {}, playing: false };
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
@@ -123,9 +123,9 @@ function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAt
 
 // ---------------------------------------------------------------- drafts + preview
 function planAndShow() {
-  const P = makeDrafts(S.A, S.targets, S.aspect);
+  const P = makeDrafts(S.A, S.targets, S.aspect, null, S.framing);
   S.plans = P;
-  S.report.planning = { aspect: S.aspect, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
+  S.report.planning = { aspect: S.aspect, framing: S.framing, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
   $("s-draft").hidden = false; $("s-export").hidden = false;
   sizePreview(); drawPreview(); renderReport();
 }
@@ -138,6 +138,7 @@ function seg(id, key, after) {
 }
 seg("segDraft", "draft", () => drawPreview());
 seg("segAspect", "aspect", () => planAndShow());
+seg("segFraming", "framing", () => planAndShow());
 function sizePreview() {
   const [ow, oh] = outputSize(S.aspect, S.A.mp4.W, S.A.mp4.H), s = Math.min(1, 720 / oh);
   $("preview").width = Math.round(ow * s); $("preview").height = Math.round(oh * s);
@@ -173,7 +174,7 @@ $("exportBtn").addEventListener("click", async () => {
   try {
     const R = await exportVideo(S.A, S.plans.drafts[S.draft], S.aspect, ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
     S.result = R;
-    S.report.export = { draft: S.draft, aspect: S.aspect, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    S.report.export = { draft: S.draft, aspect: S.aspect, framing: S.framing, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
     setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
     $("result").src = URL.createObjectURL(R.blob);
     $("resultStage").hidden = false; $("saveBtn").hidden = false;
@@ -184,7 +185,7 @@ $("exportBtn").addEventListener("click", async () => {
 });
 $("saveBtn").addEventListener("click", async () => {
   if (!S.result) return;
-  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${S.aspect.replace(":", "x")}_${S.draft}.mp4`;
+  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${S.aspect.replace(":", "x")}_${S.framing}_${S.draft}.mp4`;
   const dl = window.claude?.use ? await window.claude.use("downloads").catch(() => null) : null;
   if (dl) {
     try { await dl.save({ filename: name, data: S.result.blob }); $("st2").textContent = "저장했어요"; }
