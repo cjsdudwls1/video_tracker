@@ -10,3 +10,4 @@ models/*.onnx
 ondevice/vendor/*
 !ondevice/vendor/pose.onnx
 !ondevice/vendor/pose480.onnx
+.omc/
