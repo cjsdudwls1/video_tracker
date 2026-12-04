@@ -62,7 +62,10 @@ python ondevice/test/layout_e2e.py "http://127.0.0.1:8765/?backend=wasm" clip.mp
 - 로컬 PC 시절: `serve.py 8765` + `cloudflared tunnel --url http://localhost:8765` → trycloudflare HTTPS 주소를 폰에 전달. 주소는 켤 때마다 바뀜. **PC를 끄면 이 주소는 죽음.**
 - 클라우드 세션은 폰·adb에 접근 못 하고, 세션 컨테이너에서 띄운 터널은 세션이 끝나면 사라짐.
   상시 주소가 필요하면 정적 호스팅이 필요함. 조건: HTTPS + `Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: require-corp`
-  (없으면 1스레드로 떨어져 분석이 약 2배 이상 느려짐 — 위 실측 기준). 어느 호스팅을 쓸지는 아직 정하지 않음(사용자와 상의).
+  (없으면 1스레드로 떨어져 분석이 약 2배 이상 느려짐 — 위 실측 기준).
+- **2026-12-04 결정: Cloudflare Pages** (사용자 선택). `ondevice/build_pages.sh` → `dist_pages/`(index.html 을 serve.py 와 같은 껍데기로 감쌈 + `_headers` 에 COOP/COEP + 빈 파비콘으로 404 제거).
+  Pages 설정: Git 연동, 브랜치 `claude/ondevice-speed`, Build command `bash ondevice/build_pages.sh`, Output `dist_pages`.
+  Cloudflare 계정 로그인·저장소 연결은 사용자가 직접. 연결 후 이 줄에 상시 주소를 적을 것. (빌드 스크립트는 SKIP_FETCH=1 로 감싸기만 로컬 확인, Pages 실제 빌드는 아직 안 돌려 봄)
 - 큰 파일 주의: onnxruntime wasm은 14MB씩 두 조각(`ort-wasm.part0/1`)으로 나눠 JS에서 합침(파일당 15MB 제한 대비).
 
 ## 지켜야 할 것
