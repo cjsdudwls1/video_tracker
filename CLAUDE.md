@@ -65,7 +65,8 @@ python ondevice/test/layout_e2e.py "http://127.0.0.1:8765/?backend=wasm" clip.mp
   (없으면 1스레드로 떨어져 분석이 약 2배 이상 느려짐 — 위 실측 기준).
 - **2026-12-04 결정: Cloudflare Pages** (사용자 선택). `ondevice/build_pages.sh` → `dist_pages/`(index.html 을 serve.py 와 같은 껍데기로 감쌈 + `_headers` 에 COOP/COEP + 빈 파비콘으로 404 제거).
   Pages 설정: Git 연동, 브랜치 `claude/ondevice-speed`, Build command `bash ondevice/build_pages.sh`, Output `dist_pages`.
-  Cloudflare 계정 로그인·저장소 연결은 사용자가 직접. 연결 후 이 줄에 상시 주소를 적을 것. (빌드 스크립트는 SKIP_FETCH=1 로 감싸기만 로컬 확인, Pages 실제 빌드는 아직 안 돌려 봄)
+  **상시 주소: https://video-tracker-b74.pages.dev** (12-04 연결, 프로젝트명 video-tracker). 브랜치 push 마다 자동 재배포.
+  환경변수 `SKIP_DEPENDENCY_INSTALL=1`(루트 requirements.txt 의 torch 등을 Pages 가 설치하지 않게). 배포본에서 crossOriginIsolated=true, 콘솔 오류 0 확인.
 - 큰 파일 주의: onnxruntime wasm은 14MB씩 두 조각(`ort-wasm.part0/1`)으로 나눠 JS에서 합침(파일당 15MB 제한 대비).
 
 ## 지켜야 할 것
