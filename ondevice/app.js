@@ -126,7 +126,7 @@ function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAt
 const aspectOf = () => (S.aspect === "orig" ? `${S.A.mp4.W}:${S.A.mp4.H}` : S.aspect);
 const aspectTag = () => (S.aspect === "orig" ? "orig" : S.aspect.replace(":", "x"));
 function curPlan() {
-  S.cur = layoutPlan(S.plans.drafts[S.draft], S.layout, aspectOf(), S.A.mp4.W, S.A.mp4.H);
+  S.cur = layoutPlan(S.plans.drafts[S.draft], S.layout, aspectOf(), S.A.mp4.W, S.A.mp4.H, S.plans);
   // fit ignores size and movement; a still camera ignores movement
   $("segFraming").querySelectorAll("button").forEach((b) => (b.disabled = S.layout === "fit"));
   $("segDraft").querySelectorAll("button").forEach((b) => (b.disabled = S.layout !== "fill"));

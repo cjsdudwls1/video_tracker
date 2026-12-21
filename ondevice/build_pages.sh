@@ -15,7 +15,7 @@ cd "$(dirname "$0")"
 [ "${SKIP_FETCH:-0}" = 1 ] || bash fetch_vendor.sh
 OUT=../dist_pages
 rm -rf "$OUT"; mkdir -p "$OUT"
-cp -r app.js media.js pipeline.js core vendor "$OUT"/
+cp -r ./*.js core vendor "$OUT"/          # every app module (app, pipeline, media, layout, ...)
 {
   printf '%s' '<!doctype html><html lang="ko"><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><link rel="icon" href="data:,"><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body>'
   cat index.html

@@ -6,7 +6,7 @@ import { ByteTracker } from "./core/tracker.js";
 import { describe, overlapRatio } from "./core/appearance.js";
 import { resolve, autoTargets } from "./core/identity.js";
 import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum, FRAMING } from "./core/camera.js";
-import { median } from "./core/util.js";
+import { stillCrop } from "./layout.js";
 import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio } from "./media.js";
 
 const ANALYSIS_FPS = 10;
@@ -118,32 +118,50 @@ export async function analyze(blob, onProgress = () => {}) {
 // On-device only (server parity tests use DRAFTS as is): "high" also breathes in and out more.
 const TUNE = { high: { travel: 0.8, band: 0.25 } };
 
-/** Camera drafts for the chosen targets. zoom: null = automatic from `framing` (close/normal/wide). */
-export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
+/**
+ * Cheap part of the drafts for one (targets, aspect, framing): the targets' union box per analysed frame,
+ * travel speed and zoom. The drafts themselves (LP solves) are filled in on demand by planOne.
+ * zoom: null = automatic from `framing` (close/normal/wide).
+ */
+export function prepareDrafts(A, targets, aspect, zoom = null, framing = "normal") {
   const { mp4, dets, ident, sampleFrames } = A;
   const union = targetBoxes(dets, ident, targets, sampleFrames, mp4.fps);
   const travel = travelSpeed(union, sampleFrames.map((f) => f / mp4.fps));
   const z = zoom || autoZoom(union, aspect, mp4.W, mp4.H, FRAMING[framing]);
-  const t0 = performance.now(), out = {};
-  for (const draft of ["low", "mid", "high"]) {
-    out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs, tune: TUNE[draft] });
+  return { drafts: {}, union, travel, zoom: z, aspect, framing, targets: targets.slice(), nFrames: mp4.nFrames, planMs: 0 };
+}
+
+/** One draft (two LP solves, the slow part: ~0.8 s each on a desktop CPU), cached in P.drafts. */
+export function planOne(A, P, draft) {
+  if (!P.drafts[draft]) {
+    const { mp4, sampleFrames } = A, t0 = performance.now();
+    P.drafts[draft] = planDraft({ union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
+      aspect: P.aspect, draft, zoom: P.zoom, highs: RT.highs, tune: TUNE[draft] });
+    P.planMs += performance.now() - t0;
   }
-  return { drafts: out, zoom: z, aspect, framing, planMs: performance.now() - t0 };
+  return P.drafts[draft];
+}
+
+/** All three camera drafts at once (low / mid / high). */
+export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
+  const P = prepareDrafts(A, targets, aspect, zoom, framing);
+  for (const draft of ["low", "mid", "high"]) planOne(A, P, draft);
+  return P;
 }
 
 /**
  * Placement of the video in the output frame (like phone editors):
  *  fill   = the tracked crop as planned (default)
  *  fit    = the whole source inside the frame, blurred copy behind it (drawCrop pads anything outside)
- *  center = a still camera at the plan's typical framing (no movement)
+ *  center = a still camera holding the targets' whole movement range (layout.js stillCrop; needs P)
+ * plan may be null for fit / center (they do not use the drafts); P = prepareDrafts() output.
  */
-export function layoutPlan(plan, layout, aspect, W, H) {
+export function layoutPlan(plan, layout, aspect, W, H, P = null) {
   if (!layout || layout === "fill") return plan;
-  const n = plan.cx.length, a = aspectNum(aspect), f = (v) => new Float64Array(n).fill(v);
+  const n = plan ? plan.cx.length : P.nFrames, a = aspectNum(aspect), f = (v) => new Float64Array(n).fill(v);
   if (layout === "fit") { const h = Math.max(H, W / a); return { ...plan, cx: f(W / 2), cy: f(H / 2), w: f(h * a), h: f(h) }; }
-  const h = median(plan.h), w = h * a;
-  const cl = (v, sz, F) => (sz >= F ? F / 2 : Math.min(Math.max(v, sz / 2), F - sz / 2));
-  return { ...plan, cx: f(cl(median(plan.cx), w, W)), cy: f(cl(median(plan.cy), h, H)), w: f(w), h: f(h) };
+  const c = (P.still ??= stillCrop(P.union, aspect, W, H, P.zoom, FRAMING[P.framing]));
+  return { ...plan, cx: f(c.cx), cy: f(c.cy), w: f(c.w), h: f(c.h) };
 }
 
 /** Draw one output frame: crop (display px) of `src` (VideoFrame in coded orientation, or a
@@ -216,3 +234,4 @@ export async function exportVideo(A, plan, aspect, onProgress = () => {}) {
 }
 
 export { aspectNum, outputSize };
+export { coverage } from "./layout.js";
