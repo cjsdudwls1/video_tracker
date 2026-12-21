@@ -220,10 +220,12 @@ export async function copyAudio(mp4, muxer, span = null) {
   if (!a) return;
   let first = true;
   const [t0, t1] = span || [0, Infinity], pt = (s) => s.cts / a.timescale + (a.offset || 0);
-  const shift = Math.round(t0 * 1e6);
   let k0 = 0;
   a.samples.forEach((s, k) => { if (Math.abs(pt(s) - t0) < Math.abs(pt(a.samples[k0]) - t0)) k0 = k; });
   const all = a.samples.filter((s, k) => k >= k0 && pt(s) < t1 - 1e-6);
+  if (!all.length) return;
+  // the muxer starts the track at its first timestamp anyway, and refuses negative ones
+  const shift = Math.min(Math.round(t0 * 1e6), Math.round(pt(all[0]) * 1e6));
   for (let i = 0; i < all.length; i += 256) {
     const run = all.slice(i, i + 256);
     const lo = Math.min(...run.map((s) => s.offset)), hi = Math.max(...run.map((s) => s.offset + s.size));
