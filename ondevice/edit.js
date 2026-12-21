@@ -44,6 +44,7 @@ export function onAnalysed() {
   for (const [id, v] of [["segFxAuto", "none"], ["segFxStrength", "mid"], ["segFxKind", "punch"]])
     $(id).querySelectorAll("button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === v));
   trimLabel();
+  report();
   findBeats(S.A);
 }
 
@@ -148,6 +149,7 @@ function report() {
 
 /** extra fields for the export report */
 export function exportInfo() {
+  report();
   return { trim: S.report.trim, effects: S.view && S.beats ? S.view.list.length : 0 };
 }
 
@@ -190,6 +192,7 @@ function setTrim(a, b) {
   if (S.fx) S.fx.ver++;
   S.view = null;
   H.replan();
+  report();
 }
 
 // ---------------------------------------------------------------- beat strip
