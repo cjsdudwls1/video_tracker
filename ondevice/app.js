@@ -1,9 +1,10 @@
-import { loadRuntime, analyze, prepareDrafts, planOne, dropBackground, warmPlanner, layoutPlan, drawCrop, exportVideo, outputSize } from "./pipeline.js";
+import { loadRuntime, analyze, prepareDrafts, planOne, dropBackground, warmPlanner, layoutPlan, drawCrop, exportVideo, outputSize, coverage } from "./pipeline.js";
 import { displayTransform } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
 const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false,
   cache: new Map(), busy: false, seq: 0, exporting: false };
+const CUT_WARN = 0.9;      // warn when the targets are fully in the picture in fewer analysed frames than this
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
@@ -174,17 +175,27 @@ async function planAndShow() {
   } catch (e) { if (seq === S.seq) { setBusy(false); showErr("err2", e); } return; }
   if (seq !== S.seq || S.A !== A) return;
   S.plans = P; curPlan();
+  const cov = coverage(P.union, A.sampleFrames, S.cur);
   S.report.planning = { ...optionTags(), targets: S.targets, zoom: +P.zoom.toFixed(2), computeMs: Math.round(performance.now() - tc),
-    tapToPreviewMs: 0, draftsPlanned: Object.keys(P.drafts) };
+    tapToPreviewMs: 0, draftsPlanned: Object.keys(P.drafts), fullyVisible: +cov.inside.toFixed(3) };
   setBusy(false);
   $("s-draft").hidden = false; $("s-export").hidden = false;
-  sizePreview(); drawPreview();
+  sizePreview(); drawPreview(); showCutNote(cov);
   S.report.planning.tapToPreviewMs = Math.round(performance.now() - t0);
   renderReport();
   // the other movement drafts in the background (only where a worker can do it without freezing the page),
   // so trying 적게 / 보통 / 많이 is instant
   if (S.layout === "fill") for (const d of ["mid", "high", "low"]) planOne(A, P, d, { background: true }).catch(() => {});
 }
+// warn when this choice cuts the followed people in many scenes (e.g. a portrait video in 16:9 fill)
+function showCutNote(cov) {
+  const bad = S.layout !== "fit" && cov.n > 0 && cov.inside < CUT_WARN;
+  $("cutNote").hidden = !bad;
+  if (!bad) return;
+  const where = cov.vertical >= 2 * cov.horizontal ? "머리·발이" : cov.horizontal >= 2 * cov.vertical ? "양옆이" : "사람이";
+  $("cutText").textContent = `이 비율에선 ${where} 잘려요 (전신이 다 보이는 장면 ${Math.round(cov.inside * 100)}%)`;
+}
+$("toFit").addEventListener("click", () => { if (S.busy) return; S.layout = "fit"; planAndShow(); });
 function seg(id, key) {
   $(id).addEventListener("click", (e) => {
     const b = e.target.closest("button");

@@ -51,6 +51,10 @@ button:disabled { opacity: .45; cursor: default; }
 .stage { background: var(--stage); border-radius: 10px; display: flex; justify-content: center; align-items: center; min-height: 200px; overflow: hidden; position: relative; }
 .busy { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.72); color: #fff; font-size: 13px;
   padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+.note { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--warn); color: var(--ink); background: var(--surface); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
+.note span { flex: 1 1 180px; }
+.note button { padding: 7px 10px; font-size: 13px; }
 .na { font-size: 12px; opacity: .85; }
 .stage canvas, .stage video { max-width: 100%; max-height: 62vh; display: block; }
 #picker { width: 100%; max-width: 100%; border-radius: 10px; touch-action: manipulation; background: var(--stage); }
@@ -126,6 +130,7 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
       <button type="button" data-v="high">많이</button>
     </div>
     <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas><div class="busy" id="busy" role="status" hidden>계산 중…</div></div>
+    <div class="note" id="cutNote" role="status" hidden><span id="cutText"></span><button type="button" id="toFit">끼움 · 전체로 바꾸기</button></div>
     <div class="row">
       <button type="button" id="play">▶ 재생</button>
       <span class="status" id="ptime">0:00</span>
