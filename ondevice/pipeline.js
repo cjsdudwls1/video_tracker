@@ -6,7 +6,7 @@ import { ByteTracker } from "./core/tracker.js";
 import { describe, overlapRatio } from "./core/appearance.js";
 import { resolve, autoTargets } from "./core/identity.js";
 import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum, FRAMING } from "./core/camera.js";
-import { median } from "./core/util.js";
+import { stillCrop } from "./layout.js";
 import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio, sampleRange } from "./media.js";
 
 const ANALYSIS_FPS = 10;
@@ -118,40 +118,138 @@ export async function analyze(blob, onProgress = () => {}) {
 // On-device only (server parity tests use DRAFTS as is): "high" also breathes in and out more.
 const TUNE = { high: { travel: 0.8, band: 0.25 } };
 
-/** Camera drafts for the chosen targets. zoom: null = automatic from `framing` (close/normal/wide),
- * measured inside `range` (or A.range) = [i0, i1) frames when given: a trimmed walk-in should not widen it. */
-export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal", range = null) {
+/**
+ * Cheap part of the drafts for one (targets, aspect, framing): the targets' union box per analysed frame,
+ * travel speed and zoom. The drafts themselves (LP solves) are filled in on demand by planOne.
+ * zoom: null = automatic from `framing` (close/normal/wide).
+ */
+export function prepareDrafts(A, targets, aspect, zoom = null, framing = "normal", range = null) {
   const { mp4, dets, ident, sampleFrames } = A;
   const union = targetBoxes(dets, ident, targets, sampleFrames, mp4.fps);
   const travel = travelSpeed(union, sampleFrames.map((f) => f / mp4.fps));
+  // auto zoom measured inside the trim (A.range): a trimmed walk-in should not widen it
   range = range || A.range || null;
-  const z = zoom || autoZoom(range ? unionIn(union, sampleFrames, range) : union, aspect, mp4.W, mp4.H, FRAMING[framing]);
-  const t0 = performance.now(), out = {};
-  for (const draft of ["low", "mid", "high"]) {
-    out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs, tune: TUNE[draft] });
-  }
-  return { drafts: out, zoom: z, aspect, framing, planMs: performance.now() - t0 };
+  // the kept part (trim) also drives "가운데 · 고정" and the cut warning: the still camera holds the range danced
+  // in the exported span, not the walk-in that was cut away
+  const kept = range ? keptSamples(union, sampleFrames, range) : { union, frames: sampleFrames };
+  const z = zoom || autoZoom(kept.union, aspect, mp4.W, mp4.H, FRAMING[framing]);
+  return { drafts: {}, union, kept, travel, zoom: z, aspect, framing, targets: targets.slice(), nFrames: mp4.nFrames, planMs: 0 };
 }
 
-function unionIn(union, sampleFrames, [i0, i1]) {
+// ---- planning in workers (plan_worker.js): one draft = two LP solves, 0.6-1 s each on a desktop CPU and
+// more on a phone, which froze the page. Two workers: "fg" plans what the user is waiting for, "bg" plans
+// the other movement drafts meanwhile, so a tap never waits behind background work. Each runs one job at
+// a time. Without workers (or with ?planner=main) drafts the user waits for are planned on this thread.
+const PW = { fg: null, bg: null };            // {w, queue, cur, n} | null = not started | false = unavailable
+function planner(role) {
+  if (PW[role] !== null) return PW[role];
+  PW[role] = false;
+  if (Q.get("planner") === "main" || typeof Worker === "undefined") return false;
+  try {
+    const w = new Worker(new URL("./plan_worker.js", import.meta.url), { type: "module" }), pw = { w, queue: [], cur: null, n: 0 };
+    // the worker or its solver failed to load: no more workers; what somebody waits for is planned here
+    const giveUp = () => {
+      const jobs = [pw.cur, ...pw.queue];
+      w.terminate();
+      for (const r of ["fg", "bg"]) if (PW[r]) { jobs.push(PW[r].cur, ...PW[r].queue); PW[r].w.terminate(); }
+      PW.fg = PW.bg = false;
+      for (const job of new Set(jobs)) if (job) { if (job.background) delete job.P.pending[job.args.draft]; else runHere(job); }
+    };
+    w.onmessage = ({ data }) => {
+      if (data.init) { giveUp(); return; }
+      const job = pw.cur; pw.cur = null;
+      if (data.error) job.reject(new Error(data.error)); else job.resolve(data);
+      pump(pw);
+    };
+    w.onerror = (e) => { e.preventDefault?.(); giveUp(); };
+    PW[role] = pw;
+  } catch { PW[role] = false; }
+  return PW[role];
+}
+function pump(pw) {
+  if (!pw || pw.cur || !pw.queue.length) return;
+  pw.cur = pw.queue.shift();
+  pw.w.postMessage({ id: ++pw.n, args: pw.cur.args });
+}
+function runHere(job) {
+  try { const t0 = performance.now(), plan = planDraft({ ...job.args, highs: RT.highs }); job.resolve({ plan, ms: performance.now() - t0 }); }
+  catch (e) { job.reject(e); }
+}
+/** Start the planning worker early so its solver is compiled before the first draft is needed. */
+export function warmPlanner() { planner("fg"); }
+
+/**
+ * One draft, cached in P.drafts. -> Promise of the plan. background: plan it only if a worker can do it
+ * without freezing the page (resolves null otherwise).
+ */
+export function planOne(A, P, draft, { background = false } = {}) {
+  if (P.drafts[draft]) return Promise.resolve(P.drafts[draft]);
+  P.pending ??= {};
+  let job = P.pending[draft];
+  if (job) {
+    if (!background && job.background) {          // now somebody waits for it: if it has not started, plan it in front
+      job.background = false;
+      const bq = PW.bg ? PW.bg.queue : [], i = bq.indexOf(job);
+      if (i >= 0) { bq.splice(i, 1); enqueue(job); }
+    }
+    return job.promise;
+  }
+  if (background && !planner("fg")) return Promise.resolve(null);
+  const { mp4, sampleFrames } = A;
+  job = { P, background, args: { union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
+    aspect: P.aspect, draft, zoom: P.zoom, tune: TUNE[draft] || null } };
+  job.promise = new Promise((res, rej) => { job.resolve = res; job.reject = rej; }).then(
+    ({ plan, ms }) => { P.drafts[draft] = plan; P.planMs += ms; delete P.pending[draft]; return plan; },
+    (e) => { delete P.pending[draft]; throw e; });
+  P.pending[draft] = job;
+  enqueue(job);
+  return job.promise;
+}
+function enqueue(job) {
+  const pw = planner(job.background ? "bg" : "fg");
+  if (pw) { pw.queue.push(job); pump(pw); }
+  else if (job.background) delete job.P.pending[job.args.draft];
+  else runHere(job);
+}
+
+/** Drop queued background drafts (the user moved on); they are planned again when asked for. */
+export function dropBackground() {
+  if (!PW.bg) return;
+  for (const job of PW.bg.queue) delete job.P.pending[job.args.draft];
+  PW.bg.queue = [];
+}
+
+/** All three camera drafts at once (low / mid / high), on this thread. */
+export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
+  const P = prepareDrafts(A, targets, aspect, zoom, framing), { mp4, sampleFrames } = A, t0 = performance.now();
+  for (const draft of ["low", "mid", "high"]) {
+    P.drafts[draft] = planDraft({ union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
+      aspect: P.aspect, draft, zoom: P.zoom, highs: RT.highs, tune: TUNE[draft] });
+  }
+  P.planMs = performance.now() - t0;
+  return P;
+}
+
+/** union boxes and their sample frames restricted to frames [i0, i1) (all of them when none falls inside) */
+function keptSamples(union, sampleFrames, [i0, i1]) {
   const keep = sampleFrames.map((f) => f >= i0 && f < i1);
-  if (!keep.some(Boolean)) return union;
-  return union.map((col) => col.filter((_, s) => keep[s]));
+  if (!keep.some(Boolean)) return { union, frames: sampleFrames };
+  return { union: union.map((col) => col.filter((_, s) => keep[s])), frames: sampleFrames.filter((_, s) => keep[s]) };
 }
 
 /**
  * Placement of the video in the output frame (like phone editors):
  *  fill   = the tracked crop as planned (default)
  *  fit    = the whole source inside the frame, blurred copy behind it (drawCrop pads anything outside)
- *  center = a still camera at the plan's typical framing (no movement)
+ *  center = a still camera holding the targets' whole movement range (layout.js stillCrop; needs P)
+ * plan may be null for fit / center (they do not use the drafts); P = prepareDrafts() output.
  */
-export function layoutPlan(plan, layout, aspect, W, H) {
+export function layoutPlan(plan, layout, aspect, W, H, P = null) {
   if (!layout || layout === "fill") return plan;
-  const n = plan.cx.length, a = aspectNum(aspect), f = (v) => new Float64Array(n).fill(v);
+  const n = plan ? plan.cx.length : P.nFrames, a = aspectNum(aspect), f = (v) => new Float64Array(n).fill(v);
   if (layout === "fit") { const h = Math.max(H, W / a); return { ...plan, cx: f(W / 2), cy: f(H / 2), w: f(h * a), h: f(h) }; }
-  const h = median(plan.h), w = h * a;
-  const cl = (v, sz, F) => (sz >= F ? F / 2 : Math.min(Math.max(v, sz / 2), F - sz / 2));
-  return { ...plan, cx: f(cl(median(plan.cx), w, W)), cy: f(cl(median(plan.cy), h, H)), w: f(w), h: f(h) };
+  const c = (P.still ??= stillCrop((P.kept || P).union, aspect, W, H, P.zoom, FRAMING[P.framing]));
+  return { ...plan, cx: f(c.cx), cy: f(c.cy), w: f(c.w), h: f(c.h) };
 }
 
 /** Draw one output frame: crop (display px) of `src` (VideoFrame in coded orientation, or a
@@ -234,3 +332,4 @@ export async function exportVideo(A, plan, aspect, onProgress = () => {}, { rang
 }
 
 export { aspectNum, outputSize };
+export { coverage } from "./layout.js";

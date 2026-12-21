@@ -48,12 +48,26 @@ button:disabled { opacity: .45; cursor: default; }
 .tiles small { font-size: 10px; opacity: .8; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .row > * { flex: 1 1 auto; }
-.stage { background: var(--stage); border-radius: 10px; display: flex; justify-content: center; align-items: center; min-height: 200px; overflow: hidden; }
+.stage { background: var(--stage); border-radius: 10px; display: flex; justify-content: center; align-items: center; min-height: 200px; overflow: hidden; position: relative; }
+.busy { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.72); color: #fff; font-size: 13px;
+  padding: 6px 12px; border-radius: 999px; pointer-events: none; }
+.note { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 8px 10px; border-radius: 10px;
+  border: 1px solid var(--warn); color: var(--ink); background: var(--surface); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
+.note span { flex: 1 1 180px; }
+.note button { padding: 7px 10px; font-size: 13px; }
+.na { font-size: 12px; opacity: .85; }
 .stage canvas, .stage video { max-width: 100%; max-height: 62vh; display: block; }
-#picker { width: 100%; max-width: 100%; border-radius: 10px; touch-action: manipulation; background: var(--stage); }
+#picker { display: block; width: auto; height: auto; max-width: 100%; max-height: 62vh; margin: 0 auto; border-radius: 10px; touch-action: manipulation; background: var(--stage); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { font-family: var(--f-mono); font-size: 12px; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.chip { flex-direction: column; gap: 3px; padding: 4px 4px 3px; border-radius: 10px; border: 2px solid var(--line); background: var(--surface);
+  font-family: var(--f-mono); font-size: 12px; line-height: 1.1; }
+.chip canvas { display: block; width: 42px; height: 56px; border-radius: 6px; background: #727272; }
+.chip span { display: flex; flex-direction: column; align-items: center; font-weight: 600; }
+.chip small { font-weight: 400; font-size: 10px; color: var(--muted); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.chip[aria-pressed="true"] small { color: var(--accent-ink); }
+.morebtn { align-self: stretch; font-size: 13px; padding: 6px 10px; color: var(--muted); }
+[hidden] { display: none !important; }
 pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px; margin: 0; overflow-x: auto; white-space: pre; max-height: 320px; }
 .err { color: var(--accent); font-size: 13px; margin: 0; white-space: pre-wrap; }
@@ -99,7 +113,7 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
   <section id="s-target" aria-labelledby="h-target" hidden>
     <h2 id="h-target"><span class="n">2</span>따라갈 사람</h2>
     <p class="muted" id="targetHint">사람을 탭하면 넣고 빼요. 자동으로 고른 사람이 표시돼 있어요.</p>
-    <canvas id="picker" width="640" height="640" aria-label="사람 고르기 화면"></canvas>
+    <canvas id="picker" width="640" height="360" aria-label="사람 고르기 화면"></canvas>
     <div class="chips" id="chips"></div>
   </section>
 
@@ -120,19 +134,20 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
       <button type="button" data-v="fit">끼움 · 전체</button>
       <button type="button" data-v="center">가운데 · 고정</button>
     </div>
-    <p class="lbl" id="l-framing">화면 크기</p>
+    <p class="lbl" id="l-framing">화면 크기 <span class="na" id="na-framing" hidden>· 끼움에선 안 써요</span></p>
     <div class="seg" role="group" aria-labelledby="l-framing" id="segFraming">
       <button type="button" data-v="close">가깝게</button>
       <button type="button" data-v="normal" aria-pressed="true">보통</button>
       <button type="button" data-v="wide">넓게</button>
     </div>
-    <p class="lbl" id="l-draft">카메라 움직임</p>
+    <p class="lbl" id="l-draft">카메라 움직임 <span class="na" id="na-draft" hidden>· 따라가기에서만 써요</span></p>
     <div class="seg" role="group" aria-labelledby="l-draft" id="segDraft">
       <button type="button" data-v="low">적게</button>
       <button type="button" data-v="mid" aria-pressed="true">보통</button>
       <button type="button" data-v="high">많이</button>
     </div>
-    <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas></div>
+    <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas><div class="busy" id="busy" role="status" hidden>계산 중…</div></div>
+    <div class="note" id="cutNote" role="status" hidden><span id="cutText"></span><button type="button" id="toFit">끼움 · 전체로 바꾸기</button></div>
     <input type="range" id="seek" class="seek" min="0" max="1" step="any" value="0" aria-label="재생 위치">
     <div class="transport">
       <button type="button" id="back1s" aria-label="1초 뒤로">−1초</button>
