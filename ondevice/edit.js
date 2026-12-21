@@ -141,7 +141,7 @@ export function view() {
   const base = !list.length || S.cur.subject ? S.cur : { ...S.cur, subject: subjectFor() };
   const plan = list.length ? applyEffects(base, list, { fps: fps(), W: S.A.mp4.W, H: S.A.mp4.H }) : S.cur;
   S.view = { base: S.cur, ver: S.fx.ver, targets: S.targets.join(","), plan, list };
-  report();
+  report(); fxInfo();
   return plan;
 }
 
@@ -149,8 +149,8 @@ function changed() { if (S.fx) S.fx.ver++; S.view = null; view(); fxInfo(); H.re
 
 function fxInfo() {
   if (!S.beats) return;
-  const n = S.view ? S.view.list.length : 0;
-  $("fxInfo").textContent = `${Math.round(S.beats.tempo)} BPM · 박자 ${S.marks.length}개 · 효과 ${n}개`;
+  const { a, b } = S.trim, nb = S.beats.times.filter((t) => t >= a && t <= b).length, n = S.view ? S.view.list.length : 0;
+  $("fxInfo").textContent = `${Math.round(S.beats.tempo)} BPM · 박자 ${nb}개 · 효과 ${n}개`;
 }
 
 function report() {
