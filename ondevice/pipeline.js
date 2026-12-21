@@ -7,7 +7,7 @@ import { describe, overlapRatio } from "./core/appearance.js";
 import { resolve, autoTargets } from "./core/identity.js";
 import { targetBoxes, travelSpeed, planDraft, autoZoom, outputSize, aspectNum, FRAMING } from "./core/camera.js";
 import { median } from "./core/util.js";
-import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio } from "./media.js";
+import { setMp4box, openMp4, decodeAll, displayTransform, pickEncoder, copyAudio, sampleRange } from "./media.js";
 
 const ANALYSIS_FPS = 10;
 const Q = new URLSearchParams(location.search);
@@ -118,17 +118,25 @@ export async function analyze(blob, onProgress = () => {}) {
 // On-device only (server parity tests use DRAFTS as is): "high" also breathes in and out more.
 const TUNE = { high: { travel: 0.8, band: 0.25 } };
 
-/** Camera drafts for the chosen targets. zoom: null = automatic from `framing` (close/normal/wide). */
-export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
+/** Camera drafts for the chosen targets. zoom: null = automatic from `framing` (close/normal/wide),
+ * measured inside `range` (or A.range) = [i0, i1) frames when given: a trimmed walk-in should not widen it. */
+export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal", range = null) {
   const { mp4, dets, ident, sampleFrames } = A;
   const union = targetBoxes(dets, ident, targets, sampleFrames, mp4.fps);
   const travel = travelSpeed(union, sampleFrames.map((f) => f / mp4.fps));
-  const z = zoom || autoZoom(union, aspect, mp4.W, mp4.H, FRAMING[framing]);
+  range = range || A.range || null;
+  const z = zoom || autoZoom(range ? unionIn(union, sampleFrames, range) : union, aspect, mp4.W, mp4.H, FRAMING[framing]);
   const t0 = performance.now(), out = {};
   for (const draft of ["low", "mid", "high"]) {
     out[draft] = planDraft({ union, travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H, aspect, draft, zoom: z, highs: RT.highs, tune: TUNE[draft] });
   }
   return { drafts: out, zoom: z, aspect, framing, planMs: performance.now() - t0 };
+}
+
+function unionIn(union, sampleFrames, [i0, i1]) {
+  const keep = sampleFrames.map((f) => f >= i0 && f < i1);
+  if (!keep.some(Boolean)) return union;
+  return union.map((col) => col.filter((_, s) => keep[s]));
 }
 
 /**
@@ -147,11 +155,13 @@ export function layoutPlan(plan, layout, aspect, W, H) {
 }
 
 /** Draw one output frame: crop (display px) of `src` (VideoFrame in coded orientation, or a
- * display-oriented image when D is identity) onto ctx of size ow x oh. */
+ * display-oriented image when D is identity) onto ctx of size ow x oh. c.angle (deg, optional)
+ * rotates the crop about its centre (vt/render.affine convention). */
 export function drawCrop(ctx, src, D, W, H, c, ow, oh) {
-  const s = c.h / oh;
+  const s = c.h / oh, th = ((c.angle || 0) * Math.PI) / 180;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const inside = c.cx - c.w / 2 >= -0.5 && c.cx + c.w / 2 <= W + 0.5 && c.cy - c.h / 2 >= -0.5 && c.cy + c.h / 2 <= H + 0.5;
+  const ex = (c.w / 2) * Math.cos(Math.abs(th)) + (c.h / 2) * Math.sin(Math.abs(th)), ey = (c.w / 2) * Math.sin(Math.abs(th)) + (c.h / 2) * Math.cos(Math.abs(th));
+  const inside = c.cx - ex >= -0.5 && c.cx + ex <= W + 0.5 && c.cy - ey >= -0.5 && c.cy + ey <= H + 0.5;
   if (!inside) {                                  // padded wide shot: blurred cover fill
     const k = Math.max(ow / W, oh / H) * 1.1;
     ctx.fillStyle = "#000"; ctx.fillRect(0, 0, ow, oh);
@@ -162,15 +172,22 @@ export function drawCrop(ctx, src, D, W, H, c, ow, oh) {
     if ("filter" in ctx) ctx.filter = "none";
     ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
-  // output = (display - C) / s + o/2 ; display = D * coded
-  ctx.setTransform(1 / s, 0, 0, 1 / s, ow / 2 - c.cx / s, oh / 2 - c.cy / s);
+  // output = R(-angle) (display - C) / s + o/2 ; display = D * coded
+  if (th) {
+    const co = Math.cos(th) / s, si = Math.sin(th) / s;
+    ctx.setTransform(co, -si, si, co, ow / 2 - co * c.cx - si * c.cy, oh / 2 + si * c.cx - co * c.cy);
+  } else ctx.setTransform(1 / s, 0, 0, 1 / s, ow / 2 - c.cx / s, oh / 2 - c.cy / s);
   ctx.transform(...D);
   ctx.drawImage(src, 0, 0);
 }
 
-/** Render the chosen draft to an MP4 Blob (H.264 when the device can, audio copied). */
-export async function exportVideo(A, plan, aspect, onProgress = () => {}) {
+/** Render the chosen draft to an MP4 Blob (H.264 when the device can, audio copied).
+ * range = [i0, i1) frames: trimmed output starting at 0 (audio cut to the same span). */
+export async function exportVideo(A, plan, aspect, onProgress = () => {}, { range = null } = {}) {
   const { mp4 } = A;
+  if (range && range[0] <= 0 && range[1] >= mp4.nFrames) range = null;
+  const span = range ? sampleRange(mp4, range) : null, base = span ? Math.round(span.t0 * 1e6) : 0;
+  const nOut = range ? range[1] - range[0] : mp4.nFrames;
   const [ow, oh] = outputSize(aspect, mp4.W, mp4.H);
   const { mux, cfg } = await pickEncoder(ow, oh, mp4.fps);
   if (Q.get("latency") === "realtime") cfg.latencyMode = "realtime";
@@ -188,31 +205,32 @@ export async function exportVideo(A, plan, aspect, onProgress = () => {}) {
   const t0 = performance.now();
   let drawMs = 0, frameMs = 0, encodeCallMs = 0, encodeWaitMs = 0;
   await decodeAll(mp4, async (i, frame) => {
-    const k = Math.min(i, plan.cx.length - 1);
+    const k = Math.min(i, plan.cx.length - 1), j = range ? i - range[0] : i;
     const t1 = performance.now();
-    drawCrop(ctx, frame, D, mp4.W, mp4.H, { cx: plan.cx[k], cy: plan.cy[k], w: plan.w[k], h: plan.h[k] }, ow, oh);
+    drawCrop(ctx, frame, D, mp4.W, mp4.H, { cx: plan.cx[k], cy: plan.cy[k], w: plan.w[k], h: plan.h[k], angle: plan.angle ? plan.angle[k] : 0 }, ow, oh);
     const t2 = performance.now();
-    const vf = new VideoFrame(cv, { timestamp: frame.timestamp, duration: frame.duration ?? Math.round(1e6 / mp4.fps) });
+    const vf = new VideoFrame(cv, { timestamp: frame.timestamp - base, duration: frame.duration ?? Math.round(1e6 / mp4.fps) });
     frame.close();
     const t3 = performance.now();
-    enc.encode(vf, { keyFrame: i % gop === 0 });
+    enc.encode(vf, { keyFrame: j % gop === 0 });
     vf.close();
     const t4 = performance.now();
     while (enc.encodeQueueSize > 4) { if (encErr) throw encErr; await new Promise((r) => setTimeout(r, 5)); }
     drawMs += t2 - t1; frameMs += t3 - t2; encodeCallMs += t4 - t3; encodeWaitMs += performance.now() - t4;
-    onProgress({ frac: (i + 1) / mp4.nFrames, fps: (i + 1) / ((performance.now() - t0) / 1000) });
-  });
+    onProgress({ frac: (j + 1) / nOut, fps: (j + 1) / ((performance.now() - t0) / 1000) });
+  }, { range });
   const tFlush = performance.now();
   await enc.flush();
   if (encErr) throw encErr;
   enc.close();
   const tAudio = performance.now();
-  await copyAudio(mp4, muxer);
+  await copyAudio(mp4, muxer, span ? [span.t0, span.t1] : null);
   muxer.finalize();
   const end = performance.now();
   const breakdownMs = { draw: drawMs, videoFrame: frameMs, encodeCall: encodeCallMs, encodeWait: encodeWaitMs, flush: tAudio - tFlush, audioAndMux: end - tAudio,
     decodeAndWait: tFlush - t0 - drawMs - frameMs - encodeCallMs - encodeWaitMs };
-  return { blob: new Blob([target.buffer], { type: "video/mp4" }), ms: end - t0, codec: cfg.codec, hw: cfg.hardwareAcceleration, latency: cfg.latencyMode, width: ow, height: oh, breakdownMs };
+  return { blob: new Blob([target.buffer], { type: "video/mp4" }), ms: end - t0, codec: cfg.codec, hw: cfg.hardwareAcceleration, latency: cfg.latencyMode, width: ow, height: oh, breakdownMs,
+    frames: nOut, seconds: span ? span.t1 - span.t0 : mp4.duration };
 }
 
 export { aspectNum, outputSize };
