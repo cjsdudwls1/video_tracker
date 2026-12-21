@@ -5,6 +5,8 @@
 
 import { musicBeats, beatMarkers, SR } from "./core/beats.js";
 import { applyEffects, danceEnergy, snap, TIER_STRENGTH } from "./core/effects.js";
+import { targetBoxes } from "./core/camera.js";
+import { interp } from "./core/util.js";
 import { decodeAudioMono } from "./audio.js";
 
 const $ = (id) => document.getElementById(id);
@@ -115,6 +117,20 @@ export function effects() {
     .map((e) => ({ t: e.t, tier: e.tier, type: S.fx.kind, strength: S.fx.strength === "tier" ? TIER_STRENGTH[e.tier] : S.fx.strength }));
 }
 
+/** per-frame union box of the targets (what the effects keep in view), for plans that carry none
+ * (e.g. a still or fit layout built without a draft) */
+function subjectFor() {
+  const key = S.targets.join(",");
+  if (S.subj && S.subj.A === S.A && S.subj.key === key) return S.subj.box;
+  const A = S.A, fps = A.mp4.fps, n = A.mp4.nFrames;
+  const U = targetBoxes(A.dets, A.ident, S.targets, A.sampleFrames, fps);
+  const ok = []; A.sampleFrames.forEach((f, s) => { if (!Number.isNaN(U[0][s])) ok.push(s); });
+  const t = Float64Array.from({ length: n }, (_, i) => i / fps), st = ok.map((s) => A.sampleFrames[s] / fps);
+  const box = ok.length ? U.map((col) => interp(t, st, ok.map((s) => col[s]))) : null;
+  S.subj = { A, key, box };
+  return box;
+}
+
 /** the plan to show / export: the chosen draft with the effects baked in (cached) */
 export function view() {
   if (!S.cur) return null;
@@ -122,7 +138,8 @@ export function view() {
   const v = S.view;
   if (v && v.base === S.cur && v.ver === S.fx.ver && v.targets === S.targets.join(",")) return v.plan;
   const list = effects();
-  const plan = list.length ? applyEffects(S.cur, list, { fps: fps(), W: S.A.mp4.W, H: S.A.mp4.H }) : S.cur;
+  const base = !list.length || S.cur.subject ? S.cur : { ...S.cur, subject: subjectFor() };
+  const plan = list.length ? applyEffects(base, list, { fps: fps(), W: S.A.mp4.W, H: S.A.mp4.H }) : S.cur;
   S.view = { base: S.cur, ver: S.fx.ver, targets: S.targets.join(","), plan, list };
   report();
   return plan;
