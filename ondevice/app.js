@@ -1,8 +1,9 @@
-import { loadRuntime, analyze, makeDrafts, layoutPlan, drawCrop, exportVideo, outputSize, aspectNum } from "./pipeline.js";
+import { loadRuntime, analyze, prepareDrafts, planOne, dropBackground, warmPlanner, layoutPlan, drawCrop, exportVideo, outputSize } from "./pipeline.js";
 import { displayTransform } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
-const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false };
+const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false,
+  cache: new Map(), busy: false, seq: 0, exporting: false };
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
@@ -35,6 +36,7 @@ async function checkDevice() {
   loadRuntime((s) => { if (!S.file) $("st1").textContent = s; }).then((rt) => {
     S.report.runtime = { backend: rt.backend, threads: rt.threads, inputSize: rt.size, crossOriginIsolated: rt.isolated, gpuError: rt.gpuError, loadMs: Math.round(rt.loadMs), warmupMs: Math.round(rt.warmupMs) };
     if (!S.file) $("st1").textContent = `준비 완료 (${rt.backend === "webgpu" ? "GPU" : "CPU"})`;
+    warmPlanner();
     renderReport();
   }).catch((e) => showErr("err1", e));
 }
@@ -42,14 +44,14 @@ async function checkDevice() {
 // ---------------------------------------------------------------- analysis
 $("file").addEventListener("change", async (ev) => {
   const f = ev.target.files[0]; if (!f) return;
-  S.file = f; S.A = null; S.result = null;
+  S.file = f; S.A = null; S.result = null; S.seq++; setBusy(false);
   ["s-target", "s-draft", "s-export"].forEach((id) => ($(id).hidden = true));
   $("err1").hidden = true;
   $("fileinfo").textContent = `${f.name} · ${(f.size / 1e6).toFixed(1)}MB`;
   await keepAwake();
   try {
     const A = await analyze(f, ({ stage, frac, fps }) => setProgress("bar1", "st1", frac, fps ? `${stage} ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(1)}프레임 분석` : stage));
-    S.A = A;
+    S.A = A; S.cache = new Map(); S.plans = null; S.cur = null;
     const big = A.identities.filter((i) => i.presence >= 0.03);
     S.targets = A.autoTargets.slice();
     const vidS = A.mp4.duration;
@@ -117,7 +119,8 @@ $("picker").addEventListener("click", (ev) => {
 function toggleTarget(id) {
   S.targets = S.targets.includes(id) ? S.targets.filter((x) => x !== id) : [...S.targets, id];
   drawPicker(); syncChips();
-  if (S.targets.length) planAndShow(); else ["s-draft", "s-export"].forEach((x) => ($(x).hidden = true));
+  if (S.targets.length) planAndShow();
+  else { S.seq++; setBusy(false); ["s-draft", "s-export"].forEach((x) => ($(x).hidden = true)); }
 }
 function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", S.targets.includes(+c.dataset.id))); }
 
@@ -125,32 +128,74 @@ function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAt
 // "orig" = the source's own display ratio
 const aspectOf = () => (S.aspect === "orig" ? `${S.A.mp4.W}:${S.A.mp4.H}` : S.aspect);
 const aspectTag = () => (S.aspect === "orig" ? "orig" : S.aspect.replace(":", "x"));
+// the options that shape the current layout: fit ignores size and movement, a still camera ignores movement
+const applies = () => ({ framing: S.layout !== "fit", draft: S.layout === "fill" });
+function optionTags() {
+  const o = { aspect: aspectOf(), layout: S.layout }, on = applies();
+  if (on.framing) o.framing = S.framing;
+  if (on.draft) o.draft = S.draft;
+  return o;
+}
+const fileTag = () => [aspectTag(), S.layout, ...(applies().framing ? [S.framing] : []), ...(applies().draft ? [S.draft] : [])].join("_");
+function syncControls() {
+  const on = applies(), groups = [["segAspect", "aspect", true], ["segLayout", "layout", true], ["segFraming", "framing", on.framing], ["segDraft", "draft", on.draft]];
+  for (const [id, key, used] of groups) {
+    // a group the layout does not use shows no choice at all (its value comes back with the layout)
+    $(id).querySelectorAll("button").forEach((b) => { b.disabled = S.busy || !used; b.setAttribute("aria-pressed", used && b.dataset.v === S[key]); });
+  }
+  $("na-framing").hidden = on.framing; $("na-draft").hidden = on.draft;
+  $("busy").hidden = !S.busy; $("s-draft").setAttribute("aria-busy", S.busy);
+  $("exportBtn").disabled = S.busy || S.exporting;
+}
+function setBusy(on) { S.busy = on; syncControls(); }
 function curPlan() {
-  S.cur = layoutPlan(S.plans.drafts[S.draft], S.layout, aspectOf(), S.A.mp4.W, S.A.mp4.H, S.plans);
-  // fit ignores size and movement; a still camera ignores movement
-  $("segFraming").querySelectorAll("button").forEach((b) => (b.disabled = S.layout === "fit"));
-  $("segDraft").querySelectorAll("button").forEach((b) => (b.disabled = S.layout !== "fill"));
+  const P = S.plans;
+  S.cur = layoutPlan(P.drafts[S.draft] || null, S.layout, aspectOf(), S.A.mp4.W, S.A.mp4.H, P);
 }
-function planAndShow() {
-  $("origRatio").textContent = `${(S.A.mp4.W / S.A.mp4.H).toFixed(2)} : 1`;
-  $("segAspect").querySelector('[data-v="orig"] i').style.setProperty("--a", (S.A.mp4.W / S.A.mp4.H).toFixed(4));
-  const P = makeDrafts(S.A, S.targets, aspectOf(), null, S.framing);
+const planKey = () => `${S.targets.join(",")}|${aspectOf()}|${S.framing}`;
+function remember(key, P) { S.cache.set(key, P); if (S.cache.size > 24) S.cache.delete(S.cache.keys().next().value); }
+// let the browser paint the busy state first (the timer covers a hidden tab, where no frames come)
+const yieldToPaint = () => new Promise((r) => { requestAnimationFrame(() => setTimeout(r, 0)); setTimeout(r, 150); });
+async function planAndShow() {
+  const seq = ++S.seq, A = S.A, t0 = performance.now(), key = planKey();
+  $("origRatio").textContent = `${(A.mp4.W / A.mp4.H).toFixed(2)} : 1`;
+  $("segAspect").querySelector('[data-v="orig"] i').style.setProperty("--a", (A.mp4.W / A.mp4.H).toFixed(4));
+  let P = S.cache.get(key);
+  // only "fill" needs a draft (LP solves, in the planning worker); fit / center only need the cheap part
+  if (!P || (S.layout === "fill" && !P.drafts[S.draft])) {
+    setBusy(true); dropBackground();
+    await yieldToPaint();
+    if (seq !== S.seq || S.A !== A) return;          // a newer choice took over
+  }
+  const tc = performance.now();
+  try {
+    if (!P) { P = prepareDrafts(A, S.targets, aspectOf(), null, S.framing); remember(key, P); }
+    if (S.layout === "fill" && !P.drafts[S.draft]) await planOne(A, P, S.draft);
+  } catch (e) { if (seq === S.seq) { setBusy(false); showErr("err2", e); } return; }
+  if (seq !== S.seq || S.A !== A) return;
   S.plans = P; curPlan();
-  S.report.planning = { aspect: aspectOf(), layout: S.layout, framing: S.framing, targets: S.targets, zoom: P.zoom, ms3drafts: Math.round(P.planMs) };
+  S.report.planning = { ...optionTags(), targets: S.targets, zoom: +P.zoom.toFixed(2), computeMs: Math.round(performance.now() - tc),
+    tapToPreviewMs: 0, draftsPlanned: Object.keys(P.drafts) };
+  setBusy(false);
   $("s-draft").hidden = false; $("s-export").hidden = false;
-  sizePreview(); drawPreview(); renderReport();
+  sizePreview(); drawPreview();
+  S.report.planning.tapToPreviewMs = Math.round(performance.now() - t0);
+  renderReport();
+  // the other movement drafts in the background (only where a worker can do it without freezing the page),
+  // so trying 적게 / 보통 / 많이 is instant
+  if (S.layout === "fill") for (const d of ["mid", "high", "low"]) planOne(A, P, d, { background: true }).catch(() => {});
 }
-function seg(id, key, after) {
+function seg(id, key) {
   $(id).addEventListener("click", (e) => {
-    const b = e.target.closest("button"); if (!b) return;
-    $(id).querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", x === b));
-    S[key] = b.dataset.v; after();
+    const b = e.target.closest("button");
+    if (!b || b.disabled || !S.A || !S.targets.length) return;
+    S[key] = b.dataset.v; planAndShow();
   });
 }
-seg("segDraft", "draft", () => { curPlan(); drawPreview(); });
-seg("segLayout", "layout", () => { curPlan(); drawPreview(); });
-seg("segAspect", "aspect", () => planAndShow());
-seg("segFraming", "framing", () => planAndShow());
+seg("segDraft", "draft");
+seg("segLayout", "layout");
+seg("segAspect", "aspect");
+seg("segFraming", "framing");
 function sizePreview() {
   const [ow, oh] = outputSize(aspectOf(), S.A.mp4.W, S.A.mp4.H), s = Math.min(1, 720 / oh);
   $("preview").width = Math.round(ow * s); $("preview").height = Math.round(oh * s);
@@ -178,26 +223,27 @@ $("play").addEventListener("click", async () => {
 
 // ---------------------------------------------------------------- export + save
 $("exportBtn").addEventListener("click", async () => {
-  if (!S.A || !S.plans) return;
+  if (!S.A || !S.plans || S.busy) return;
   $("err2").hidden = true; $("saveBtn").hidden = true; $("resultStage").hidden = true;
-  $("exportBtn").disabled = true;
+  S.exporting = true; syncControls();
+  const tags = optionTags(), name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${fileTag()}.mp4`;
   if (S.playing) $("play").click();
   await keepAwake();
   try {
     const R = await exportVideo(S.A, S.cur, aspectOf(), ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
-    S.result = R;
-    S.report.export = { draft: S.draft, aspect: aspectOf(), layout: S.layout, framing: S.framing, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    S.result = R; R.name = name;
+    S.report.export = { ...tags, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
     setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
     $("result").src = URL.createObjectURL(R.blob);
     $("resultStage").hidden = false; $("saveBtn").hidden = false;
   } catch (e) { showErr("err2", e); }
   releaseAwake();
-  $("exportBtn").disabled = false;
+  S.exporting = false; syncControls();
   renderReport();
 });
 $("saveBtn").addEventListener("click", async () => {
   if (!S.result) return;
-  const name = `${(S.file.name || "dance").replace(/\.[^.]+$/, "")}_${aspectTag()}_${S.layout}_${S.framing}_${S.draft}.mp4`;
+  const name = S.result.name;               // the options of the exported video, not the ones chosen since
   const dl = window.claude?.use ? await window.claude.use("downloads").catch(() => null) : null;
   if (dl) {
     try { await dl.save({ filename: name, data: S.result.blob }); $("st2").textContent = "저장했어요"; }

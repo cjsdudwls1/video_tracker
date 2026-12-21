@@ -131,21 +131,97 @@ export function prepareDrafts(A, targets, aspect, zoom = null, framing = "normal
   return { drafts: {}, union, travel, zoom: z, aspect, framing, targets: targets.slice(), nFrames: mp4.nFrames, planMs: 0 };
 }
 
-/** One draft (two LP solves, the slow part: ~0.8 s each on a desktop CPU), cached in P.drafts. */
-export function planOne(A, P, draft) {
-  if (!P.drafts[draft]) {
-    const { mp4, sampleFrames } = A, t0 = performance.now();
-    P.drafts[draft] = planDraft({ union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
-      aspect: P.aspect, draft, zoom: P.zoom, highs: RT.highs, tune: TUNE[draft] });
-    P.planMs += performance.now() - t0;
+// ---- planning in workers (plan_worker.js): one draft = two LP solves, 0.6-1 s each on a desktop CPU and
+// more on a phone, which froze the page. Two workers: "fg" plans what the user is waiting for, "bg" plans
+// the other movement drafts meanwhile, so a tap never waits behind background work. Each runs one job at
+// a time. Without workers (or with ?planner=main) drafts the user waits for are planned on this thread.
+const PW = { fg: null, bg: null };            // {w, queue, cur, n} | null = not started | false = unavailable
+function planner(role) {
+  if (PW[role] !== null) return PW[role];
+  PW[role] = false;
+  if (Q.get("planner") === "main" || typeof Worker === "undefined") return false;
+  try {
+    const w = new Worker(new URL("./plan_worker.js", import.meta.url), { type: "module" }), pw = { w, queue: [], cur: null, n: 0 };
+    // the worker or its solver failed to load: no more workers; what somebody waits for is planned here
+    const giveUp = () => {
+      const jobs = [pw.cur, ...pw.queue];
+      w.terminate();
+      for (const r of ["fg", "bg"]) if (PW[r]) { jobs.push(PW[r].cur, ...PW[r].queue); PW[r].w.terminate(); }
+      PW.fg = PW.bg = false;
+      for (const job of new Set(jobs)) if (job) { if (job.background) delete job.P.pending[job.args.draft]; else runHere(job); }
+    };
+    w.onmessage = ({ data }) => {
+      if (data.init) { giveUp(); return; }
+      const job = pw.cur; pw.cur = null;
+      if (data.error) job.reject(new Error(data.error)); else job.resolve(data);
+      pump(pw);
+    };
+    w.onerror = (e) => { e.preventDefault?.(); giveUp(); };
+    PW[role] = pw;
+  } catch { PW[role] = false; }
+  return PW[role];
+}
+function pump(pw) {
+  if (!pw || pw.cur || !pw.queue.length) return;
+  pw.cur = pw.queue.shift();
+  pw.w.postMessage({ id: ++pw.n, args: pw.cur.args });
+}
+function runHere(job) {
+  try { const t0 = performance.now(), plan = planDraft({ ...job.args, highs: RT.highs }); job.resolve({ plan, ms: performance.now() - t0 }); }
+  catch (e) { job.reject(e); }
+}
+/** Start the planning worker early so its solver is compiled before the first draft is needed. */
+export function warmPlanner() { planner("fg"); }
+
+/**
+ * One draft, cached in P.drafts. -> Promise of the plan. background: plan it only if a worker can do it
+ * without freezing the page (resolves null otherwise).
+ */
+export function planOne(A, P, draft, { background = false } = {}) {
+  if (P.drafts[draft]) return Promise.resolve(P.drafts[draft]);
+  P.pending ??= {};
+  let job = P.pending[draft];
+  if (job) {
+    if (!background && job.background) {          // now somebody waits for it: if it has not started, plan it in front
+      job.background = false;
+      const bq = PW.bg ? PW.bg.queue : [], i = bq.indexOf(job);
+      if (i >= 0) { bq.splice(i, 1); enqueue(job); }
+    }
+    return job.promise;
   }
-  return P.drafts[draft];
+  if (background && !planner("fg")) return Promise.resolve(null);
+  const { mp4, sampleFrames } = A;
+  job = { P, background, args: { union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
+    aspect: P.aspect, draft, zoom: P.zoom, tune: TUNE[draft] || null } };
+  job.promise = new Promise((res, rej) => { job.resolve = res; job.reject = rej; }).then(
+    ({ plan, ms }) => { P.drafts[draft] = plan; P.planMs += ms; delete P.pending[draft]; return plan; },
+    (e) => { delete P.pending[draft]; throw e; });
+  P.pending[draft] = job;
+  enqueue(job);
+  return job.promise;
+}
+function enqueue(job) {
+  const pw = planner(job.background ? "bg" : "fg");
+  if (pw) { pw.queue.push(job); pump(pw); }
+  else if (job.background) delete job.P.pending[job.args.draft];
+  else runHere(job);
 }
 
-/** All three camera drafts at once (low / mid / high). */
+/** Drop queued background drafts (the user moved on); they are planned again when asked for. */
+export function dropBackground() {
+  if (!PW.bg) return;
+  for (const job of PW.bg.queue) delete job.P.pending[job.args.draft];
+  PW.bg.queue = [];
+}
+
+/** All three camera drafts at once (low / mid / high), on this thread. */
 export function makeDrafts(A, targets, aspect, zoom = null, framing = "normal") {
-  const P = prepareDrafts(A, targets, aspect, zoom, framing);
-  for (const draft of ["low", "mid", "high"]) planOne(A, P, draft);
+  const P = prepareDrafts(A, targets, aspect, zoom, framing), { mp4, sampleFrames } = A, t0 = performance.now();
+  for (const draft of ["low", "mid", "high"]) {
+    P.drafts[draft] = planDraft({ union: P.union, travel: P.travel, sampleFrames, fps: mp4.fps, nFrames: mp4.nFrames, W: mp4.W, H: mp4.H,
+      aspect: P.aspect, draft, zoom: P.zoom, highs: RT.highs, tune: TUNE[draft] });
+  }
+  P.planMs = performance.now() - t0;
   return P;
 }
 
