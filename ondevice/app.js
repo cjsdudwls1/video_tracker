@@ -3,7 +3,9 @@ import { displayTransform } from "./media.js";
 
 const $ = (id) => document.getElementById(id);
 const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false,
-  cache: new Map(), busy: false, seq: 0, exporting: false };
+  cache: new Map(), busy: false, seq: 0, exporting: false, moreOpen: false };
+// people list: chips shown at once / behind "더 보기" (below LIST_MIN = fragments, not listed at all)
+const SHOW_MIN = 0.10, LIST_MIN = 0.03;
 const CUT_WARN = 0.9;      // warn when the targets are fully in the picture in fewer analysed frames than this
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
@@ -52,8 +54,9 @@ $("file").addEventListener("change", async (ev) => {
   await keepAwake();
   try {
     const A = await analyze(f, ({ stage, frac, fps }) => setProgress("bar1", "st1", frac, fps ? `${stage} ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(1)}프레임 분석` : stage));
-    S.A = A; S.cache = new Map(); S.plans = null; S.cur = null;
-    const big = A.identities.filter((i) => i.presence >= 0.03);
+    S.A = A; S.cache = new Map(); S.plans = null; S.cur = null; S.moreOpen = false;
+    const big = A.identities.filter((i) => i.presence >= LIST_MIN);
+    const shown = peopleShown(big);
     S.targets = A.autoTargets.slice();
     const vidS = A.mp4.duration;
     S.report.video = { size: `${A.mp4.W}x${A.mp4.H}`, codec: A.mp4.codec, rotation: A.mp4.rotation, fps: +A.mp4.fps.toFixed(2), seconds: +vidS.toFixed(1), frames: A.mp4.nFrames };
@@ -61,59 +64,127 @@ $("file").addEventListener("change", async (ev) => {
       backend: A.backend, totalMs: Math.round(A.timing.analyzeMs), msPerVideoSecond: Math.round(A.timing.analyzeMs / vidS),
       breakdownMs: roundAll(A.timing.breakdownMs),
       inferMsPerFrame: +A.timing.inferMsPerFrame.toFixed(1), analysedFrames: A.timing.nInfer, identityMs: Math.round(A.timing.resolveMs),
-      trackerIds: A.report.trackerIds, people: big.length, autoTargets: A.autoTargets,
+      trackerIds: A.report.trackerIds, people: big.length, peopleShown: shown.length, autoTargets: A.autoTargets,
     };
-    setProgress("bar1", "st1", 1, `분석 완료 · ${fmt(A.timing.analyzeMs)} (영상 ${vidS.toFixed(0)}초) · ${big.length}명 찾음`);
+    setProgress("bar1", "st1", 1, `분석 완료 · ${fmt(A.timing.analyzeMs)} (영상 ${vidS.toFixed(0)}초) · ${shown.length}명 찾음`);
     if (big.length > 3) S.targets = [];        // groups: let the dancer choose who to follow
     $("src").src = URL.createObjectURL(f);
     setupPicker();
     $("s-target").hidden = false;
-    if (S.targets.length) planAndShow(); else $("targetHint").textContent = `사람이 ${big.length}명이에요. 따라갈 사람(1~2명)을 탭해서 골라주세요.`;
+    $("targetHint").textContent = S.targets.length ? "사람을 탭하면 넣고 빼요. 자동으로 고른 사람이 표시돼 있어요."
+      : `사람이 ${shown.length}명이에요. 따라갈 사람(1~2명)을 사진이나 아래 목록에서 탭해서 골라주세요.`;
+    if (S.targets.length) planAndShow();
   } catch (e) { showErr("err1", e); }
   releaseAwake();
   renderReport();
 });
 
 // ---------------------------------------------------------------- target picker
+// listed people (presence >= LIST_MIN) that get a chip right away; the rest wait behind "더 보기"
+function peopleShown(listed) {
+  const shown = listed.filter((i) => i.presence >= SHOW_MIN);
+  return shown.length ? shown : [...listed].sort((a, b) => b.presence - a.presence).slice(0, 3);
+}
 function setupPicker() {
-  const A = S.A, big = new Set(A.identities.filter((i) => i.presence >= 0.03).map((i) => i.id));
-  // the stored thumbnail where most people are visible
+  const A = S.A, W = A.mp4.W, H = A.mp4.H;
+  const listed = A.identities.filter((i) => i.presence >= LIST_MIN).sort((a, b) => b.presence - a.presence);
+  S.listed = new Set(listed.map((i) => i.id)); S.shown = new Set(peopleShown(listed).map((i) => i.id));
+  // the stored sample where most of the shown people are visible
   let best = A.thumbs[0], bestN = -1;
   for (const th of A.thumbs) {
-    const n = new Set(A.dets.map((d, r) => (d.frame === th.frame && big.has(A.ident[r]) ? A.ident[r] : -1)).filter((x) => x > 0)).size;
+    const n = new Set(A.dets.map((d, r) => (d.frame === th.frame && S.shown.has(A.ident[r]) ? A.ident[r] : -1)).filter((x) => x > 0)).size;
     if (n > bestN) { best = th; bestN = n; }
   }
-  S.pick = best;
+  S.pick = best; S.pickImg = null;
+  // the picture in the video's own shape (no letterbox), at most 1080 px on the long side
+  const cv = $("picker"); S.pickK = Math.min(1, 1080 / Math.max(W, H));
+  cv.width = Math.round(W * S.pickK); cv.height = Math.round(H * S.pickK);
   drawPicker();
-  const chips = $("chips"); chips.innerHTML = "";
-  for (const i of A.identities.filter((x) => big.has(x.id))) {
+  grabPickerFrame();
+  const shots = bestShots(), chips = $("chips"); chips.innerHTML = "";
+  for (const i of listed) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "chip"; b.dataset.id = i.id;
-    b.textContent = `#${i.id} · ${Math.round(i.presence * 100)}%`;
+    b.setAttribute("aria-label", `${i.id}번 사람 (영상의 ${Math.round(i.presence * 100)}%에 나옴)`);
+    const img = document.createElement("canvas"); img.width = 72; img.height = 96;
+    if (shots.has(i.id)) drawShot(img, shots.get(i.id));        // else: plain grey card
+    const t = document.createElement("span"); t.innerHTML = `#${i.id}<small>${Math.round(i.presence * 100)}%</small>`;
+    b.append(img, t);
     b.addEventListener("click", () => toggleTarget(i.id));
     chips.appendChild(b);
   }
+  if (listed.length > S.shown.size) {
+    const m = document.createElement("button");
+    m.type = "button"; m.id = "moreBtn"; m.className = "morebtn";
+    m.addEventListener("click", () => { S.moreOpen = !S.moreOpen; syncChips(); });
+    chips.appendChild(m);
+  }
   syncChips();
 }
+// per identity: the stored sample (A.thumbs, 320x320 letterboxed) where its box is largest
+function bestShots() {
+  const A = S.A, byFrame = new Map(A.thumbs.map((t) => [t.frame, t])), best = new Map();
+  A.dets.forEach((d, r) => {
+    const id = A.ident[r], th = byFrame.get(d.frame);
+    if (id <= 0 || !th) return;
+    const h = d.box[3] - d.box[1];
+    if (!best.has(id) || h > best.get(id).h) best.set(id, { th, box: d.box, h });
+  });
+  return best;
+}
+function drawShot(cv, { th, box }) {
+  const lb = S.A.lb, s = th.bitmap.width / lb.size;
+  const [x1, y1, x2, y2] = box.map((v, j) => (v * lb.r + (j % 2 ? lb.top : lb.left)) * s);
+  const ch = Math.max((y2 - y1) * 1.12, ((x2 - x1) * 1.12 * cv.height) / cv.width), cw = (ch * cv.width) / cv.height;
+  // clip the source rect to the bitmap ourselves (older Safari draws nothing for out-of-bounds rects)
+  const sx = (x1 + x2) / 2 - cw / 2, sy = (y1 + y2) / 2 - ch / 2, k = cv.width / cw;
+  const cx0 = Math.max(0, sx), cy0 = Math.max(0, sy), cx1 = Math.min(th.bitmap.width, sx + cw), cy1 = Math.min(th.bitmap.height, sy + ch);
+  const ctx = cv.getContext("2d");
+  ctx.fillStyle = "#727272"; ctx.fillRect(0, 0, cv.width, cv.height);
+  if (cx1 > cx0 && cy1 > cy0) ctx.drawImage(th.bitmap, cx0, cy0, cx1 - cx0, cy1 - cy0, (cx0 - sx) * k, (cy0 - sy) * k, (cx1 - cx0) * k, (cy1 - cy0) * k);
+}
+// a sharper picker picture: the same frame from the video itself (the stored samples are 320 px)
+async function grabPickerFrame() {
+  const v = $("src"), A = S.A, pick = S.pick, t = (pick.frame + 0.5) / A.mp4.fps;
+  const once = (ev) => new Promise((r) => v.addEventListener(ev, r, { once: true }));
+  try {
+    if (v.readyState < 2) await once("loadeddata");
+    if (S.pick !== pick || S.playing) return;
+    v.currentTime = t; await once("seeked");
+    if (S.pick !== pick || Math.abs(v.currentTime - t) > 1 / A.mp4.fps) return;
+    const cv = $("picker"), c = document.createElement("canvas"), ctx = c.getContext("2d");
+    c.width = cv.width; c.height = cv.height;
+    ctx.setTransform(S.pickK, 0, 0, S.pickK, 0, 0);
+    ctx.transform(...(v.videoWidth === A.mp4.W ? [1, 0, 0, 1, 0, 0] : displayTransform(A.mp4)));
+    ctx.drawImage(v, 0, 0);
+    S.pickImg = c; drawPicker();
+    if (!S.playing) v.currentTime = 0;              // the preview starts at the beginning
+  } catch (e) { console.warn("picker frame", e); }
+}
 function pickerBoxes() {
-  const A = S.A, lb = A.lb, k = 640 / lb.size;
-  return A.dets.map((d, r) => ({ d, id: A.ident[r] })).filter((x) => x.d.frame === S.pick.frame && x.id > 0)
-    .map(({ d, id }) => ({ id, b: d.box.map((v, j) => (v * lb.r + (j % 2 ? lb.top : lb.left)) * k) }));
+  const A = S.A, k = S.pickK;
+  return A.dets.map((d, r) => ({ d, id: A.ident[r] })).filter((x) => x.d.frame === S.pick.frame && S.listed.has(x.id))
+    .map(({ d, id }) => ({ id, b: d.box.map((v) => v * k) }));
 }
 function drawPicker() {
-  const cv = $("picker"), ctx = cv.getContext("2d");
-  ctx.drawImage(S.pick.bitmap, 0, 0, 640, 640);
+  const cv = $("picker"), ctx = cv.getContext("2d"), lb = S.A.lb, bm = S.pick.bitmap, s = bm.width / lb.size;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (S.pickImg) ctx.drawImage(S.pickImg, 0, 0);
+  else ctx.drawImage(bm, lb.left * s, lb.top * s, lb.nw * s, lb.nh * s, 0, 0, cv.width, cv.height);
+  const u = cv.width / 360;                         // about one CSS px when the picture spans a phone screen
+  ctx.font = `bold ${Math.round(13 * u)}px sans-serif`; ctx.textBaseline = "top";
   for (const { id, b } of pickerBoxes()) {
     const on = S.targets.includes(id);
-    ctx.lineWidth = on ? 5 : 2; ctx.strokeStyle = on ? "#ff4d6d" : "rgba(255,255,255,.75)";
+    ctx.lineWidth = (on ? 3 : 1.25) * u; ctx.strokeStyle = on ? "#ff4d6d" : "rgba(255,255,255,.8)";
     ctx.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
-    ctx.font = "bold 22px sans-serif"; ctx.fillStyle = on ? "#ff4d6d" : "#fff";
-    ctx.fillText(`#${id}`, b[0] + 4, b[1] + 24);
+    const label = `#${id}`, tw = ctx.measureText(label).width + 6 * u;
+    ctx.fillStyle = on ? "#ff4d6d" : "rgba(0,0,0,.6)"; ctx.fillRect(b[0], b[1], tw, 17 * u);
+    ctx.fillStyle = "#fff"; ctx.fillText(label, b[0] + 3 * u, b[1] + 2 * u);
   }
 }
 $("picker").addEventListener("click", (ev) => {
   if (!S.A) return;
-  const r = ev.target.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * 640, y = ((ev.clientY - r.top) / r.height) * 640;
+  const cv = $("picker"), r = cv.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * cv.width, y = ((ev.clientY - r.top) / r.height) * cv.height;
   const hits = pickerBoxes().filter(({ b }) => x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]).sort((a, c) => (a.b[2] - a.b[0]) * (a.b[3] - a.b[1]) - (c.b[2] - c.b[0]) * (c.b[3] - c.b[1]));
   if (hits.length) toggleTarget(hits[0].id);
 });
@@ -123,7 +194,15 @@ function toggleTarget(id) {
   if (S.targets.length) planAndShow();
   else { S.seq++; setBusy(false); ["s-draft", "s-export"].forEach((x) => ($(x).hidden = true)); }
 }
-function syncChips() { document.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", S.targets.includes(+c.dataset.id))); }
+function syncChips() {
+  document.querySelectorAll("#chips .chip").forEach((c) => {
+    const id = +c.dataset.id, on = S.targets.includes(id);
+    c.setAttribute("aria-pressed", on);
+    c.hidden = !on && !S.moreOpen && !S.shown.has(id);      // a chosen person always keeps a visible chip
+  });
+  const m = $("moreBtn");
+  if (m) m.textContent = S.moreOpen ? "접기" : `더 보기 (${S.listed.size - S.shown.size}명)`;
+}
 
 // ---------------------------------------------------------------- drafts + preview
 // "orig" = the source's own display ratio

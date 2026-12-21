@@ -57,10 +57,16 @@ button:disabled { opacity: .45; cursor: default; }
 .note button { padding: 7px 10px; font-size: 13px; }
 .na { font-size: 12px; opacity: .85; }
 .stage canvas, .stage video { max-width: 100%; max-height: 62vh; display: block; }
-#picker { width: 100%; max-width: 100%; border-radius: 10px; touch-action: manipulation; background: var(--stage); }
+#picker { display: block; width: auto; height: auto; max-width: 100%; max-height: 62vh; margin: 0 auto; border-radius: 10px; touch-action: manipulation; background: var(--stage); }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip { font-family: var(--f-mono); font-size: 12px; padding: 5px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); }
+.chip { flex-direction: column; gap: 3px; padding: 4px 4px 3px; border-radius: 10px; border: 2px solid var(--line); background: var(--surface);
+  font-family: var(--f-mono); font-size: 12px; line-height: 1.1; }
+.chip canvas { display: block; width: 42px; height: 56px; border-radius: 6px; background: #727272; }
+.chip span { display: flex; flex-direction: column; align-items: center; font-weight: 600; }
+.chip small { font-weight: 400; font-size: 10px; color: var(--muted); }
 .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.chip[aria-pressed="true"] small { color: var(--accent-ink); }
+.morebtn { align-self: stretch; font-size: 13px; padding: 6px 10px; color: var(--muted); }
 [hidden] { display: none !important; }
 pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px; margin: 0; overflow-x: auto; white-space: pre; max-height: 320px; }
@@ -96,7 +102,7 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
   <section id="s-target" aria-labelledby="h-target" hidden>
     <h2 id="h-target"><span class="n">2</span>따라갈 사람</h2>
     <p class="muted" id="targetHint">사람을 탭하면 넣고 빼요. 자동으로 고른 사람이 표시돼 있어요.</p>
-    <canvas id="picker" width="640" height="640" aria-label="사람 고르기 화면"></canvas>
+    <canvas id="picker" width="640" height="360" aria-label="사람 고르기 화면"></canvas>
     <div class="chips" id="chips"></div>
   </section>
 
