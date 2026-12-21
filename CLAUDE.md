@@ -1,7 +1,7 @@
 # video_tracker — 작업 맥락 (다음 세션용)
 
 댄스 연습 영상(고정 카메라)을 9:16 등 가상 카메라로 자동 크롭하는 프로젝트. 답변은 한국어로.
-마지막 갱신: 2026-11-12 (로컬 PC 세션 → 클라우드 세션으로 넘김).
+마지막 갱신: 2026-12-21 (현직 댄서 편집 과정 참고 → 자르기·박자 효과 추가, 버그 수정).
 
 ## 두 갈래
 
@@ -14,21 +14,27 @@
 
 ## 브랜치
 
-- 기본 브랜치: `ccr-71a874a2-um0ywu` (9290c78, 온디바이스 첫 검증까지)
-- 작업 브랜치: `claude/ondevice-speed` (푸시됨, 머지 안 함) — 이 파일도 여기 있음
-  - 066661c WASM 멀티스레드(기본 `min(4, 코어)`), 단계별 시간 측정, `?size=480`
-  - 1c199da 1차 피드백: 화면 크기 가깝게/보통/넓게, 비율 4:5·1:1·16:9, "많이" 움직임 강화
-  - 5d3032a 2차 피드백: 비율 "원본", 영상 배치 채움·따라가기 / 끼움·전체(블러 배경) / 가운데·고정
-  - 그 뒤: 이 CLAUDE.md, `ondevice/test/layout_e2e.py`
+- **사용자 요청(2026-12-21): PR 없이 기본 브랜치에 바로 커밋·푸시. 앞으로도 계속.**
+- 기본 브랜치 `ccr-71a874a2-um0ywu`. Cloudflare Pages 는 아직 `claude/ondevice-speed` 를 빌드하므로 푸시는 두 곳에 같은 커밋으로:
+  `git push origin HEAD:ccr-71a874a2-um0ywu HEAD:claude/ondevice-speed` (둘 다 fast-forward, force-push 금지).
+  사용자가 Pages 운영 브랜치를 기본 브랜치로 바꾸면 기본 브랜치 하나만 푸시.
+- 12-21 에 `claude/ondevice-speed`(PR #1)를 기본 브랜치에 fast-forward 로 합침.
+- 이력: 066661c WASM 멀티스레드 · 1c199da 1차 피드백(화면 크기, 비율 추가) · 5d3032a 2차 피드백(원본 비율, 채움/끼움/가운데)
+  · 12-21 가운데·고정 수정, 잘림 안내, 계획 워커, 사람 고르기 사진, 자르기·탐색, 박자 효과
 
 ## 온디바이스판 구조 (요약)
 
 - `core/` = 서버판 Python 로직을 그대로 옮긴 순수 JS. `core/camera.js`의 `DRAFTS`는 서버판과 **같은 값 유지**
-  (`test/compare.mjs`로 Python과 대조). 온디바이스 전용 조정은 `pipeline.js`의 `TUNE`에만.
-- `pipeline.js`: `makeDrafts(A, targets, aspect, zoom, framing)`, `layoutPlan(plan, layout, aspect, W, H)`
-- `app.js`: 상태 `S`(aspect/layout/framing/draft/cur), 미리보기·내보내기, 리포트(JSON) 복사 버튼
-- `media.js`: WebCodecs 디코드/인코드 + mp4box/mp4-muxer
+  (`test/compare.mjs`로 Python과 대조). 온디바이스 전용 조정은 `pipeline.js`의 `TUNE`, `core/effects.js`의 온디바이스 세기 표에만.
+  - `core/beats.js` = librosa `onset_strength`/`tempo`/`beat_track` + `vt/signals.music_beats` + `beat_markers` 등급 (`test/beats_compare.mjs`로 대조)
+  - `core/effects.js` = `vt/effects.py` (펀치·기울기, 박자 스냅, protect_body) (`test/effects_compare.mjs`로 대조)
+- `pipeline.js`: `prepareDrafts`(가벼운 부분 + 자른 구간 기준 자동 줌) / `planOne`(LP, `plan_worker.js` 워커) / `layoutPlan(plan, layout, aspect, W, H, P)` / `exportVideo(..., {range})`
+- `layout.js`: `stillCrop`(가운데·고정 = 움직인 범위 2~98% 를 담는 고정 크롭), `coverage`(전신이 보이는 장면 비율 → 잘림 안내)
+- `app.js`: 상태 `S`, 계획 캐시(사람|비율|화면 크기|자른 구간), 미리보기·내보내기, 리포트(JSON)
+- `edit.js`: 3단계 편집(시크바, ±1프레임, 여기부터/여기까지, 박자 띠, 박자 효과). `audio.js` + `beats_worker.js`: AAC → 22050Hz 모노(AudioDecoder, 없으면 ADTS+decodeAudioData) → 박자
+- `media.js`: WebCodecs 디코드/인코드 + mp4box/mp4-muxer, 구간 디코드, 오디오 편집 목록(AAC 앞 지연 2112샘플) 반영
 - `vendor/`: `pose.onnx`, `pose480.onnx`만 커밋됨. 나머지(onnxruntime-web 등 ~30MB)는 **`ondevice/fetch_vendor.sh`로 받아야 함** (npm 필요)
+- `build_pages.sh`는 `./*.js`를 모두 복사(새 모듈 추가 시 목록 수정 불필요)
 
 ## 실측 기록 (실제로 잰 값만)
 
@@ -40,11 +46,26 @@
 원본/채움 내보내기 1080x1920 7.0초, 16:9/끼움 1078x606 6.6초. 끼움은 크롭 고정·크기/움직임 버튼 비활성, 가운데는 카메라 고정 확인.
 **폰에서는 5d3032a 미검증.** 콘솔에 정체 미확인 404 하나(파비콘 추정, 확인 안 함), getImageData willReadFrequently 경고.
 
+12-21 검증(클라우드 컨테이너 헤드리스 Chrome 158, 4코어·GPU 없음, wasm 4스레드, 테스트 영상 3개: 2인 세로 24초 / 솔로 세로 40초 / 단체 가로 47초):
+- 분석 38~41초 / 65초 / 77~79초. 원본 카톡 영상(HEVC, iPhone 16 Pro)은 이 Chrome 이 못 열어 H.264 로 변환해서 시험. 아이폰에서 HEVC 디코딩 여부는 미확인.
+- 가운데·고정, 전신이 다 보이는 장면 비율 전→후: 솔로 9:16 84.1%→99.5%(최악 프레임 0→0.96), 단체 9:16 96.8%→98.1%, 2인 16:9 0%→100%(양옆 흐린 배경).
+  대가: 화면 속 사람이 작아짐(사람 키/화면 높이 중앙값 솔로 9:16 0.58→0.32).
+- 2인 16:9 채움은 전신 장면 0% → 잘림 안내 뜸. 솔로·단체는 어느 조합에서도 안 뜸(최저 95.1%).
+- 옵션 탭→미리보기(솔로): 2343ms(그동안 화면 멈춤) → 831ms(멈춤 0), 다시 고르면 11~46ms.
+- 박자: 같은 오디오 샘플 기준 세 영상 모두 librosa 와 템포·박자 위치·세기 일치(차이 0ms). 브라우저 디코드(AudioDecoder / ADTS+decodeAudioData) 포함 분석 후 0.6~0.8초.
+- 자르기 내보내기: 2인 2~20초 → 541프레임 18.03초(소리 18.04초), 단체 9~40초 → 931프레임, 솔로 1~38.3초 → 1120프레임. 내보낸 프레임이 원본 프레임과 일치(MSE).
+- 소리 싱크: 이전 내보내기는 소리가 47.9ms 늦었음(AAC 앞 지연 미반영, 상호상관 실측) → 1.5ms.
+- 박자 줌(단체 16:9 끼움, 센 박자만, 강): 박자 순간 1.28~1.31배 → 0.3초 뒤 약 1.08배. 31초 구간에 효과 13개.
+- 내보내기 시간: 2인 9:16 24초 16초, 솔로 9:16 37초 24초, 단체 16:9 끼움+효과 31초 86초(블러 배경 1920x1080 그리기가 대부분).
+
 ## 피드백 이력 (테스터 = 사용자 여자친구, 아이폰 카톡 인앱 브라우저)
 
 1. "너무 확대됨 · 비율 더 · '많이'는 줌 움직임이 적음" → 1c199da
 2. 다른 앱 설정 화면 캡처(첫 장면 비율 / 4:5 / 1:1 / 16:9, 영상 배치 끼움·채움·가운데)를 보내며 "화면 비율 요것도 포함해서 디벨롭" → 5d3032a
 3. **대기 중:** 5d3032a 재테스트 판정. 다음 피드백이 오면 여기에 이어 적기.
+4. 12-21 사용자가 현직 댄서의 VLLO 편집 화면 녹화(112초)를 보냄: 16:9 끼움 → 앞 9초(입장 걸음) "여기부터"로 자르기 →
+   ◁▷ 한 프레임씩 넘기며 박자마다 크기 키프레임(100→120~132%→107→100%, 2~3개씩 묶음, 16초에 20개 이상) + 위치 미세 조정 → 추출.
+   → 자르기·탐색·박자 효과(자동 줌 펀치/기울기, 사람 쪽으로 위치 맞춤)로 반영. 실기기 판정 대기.
 
 ## 테스트 방법
 
@@ -73,5 +94,5 @@ python ondevice/test/layout_e2e.py "http://127.0.0.1:8765/?backend=wasm" clip.mp
 
 - 테스트에 쓴 개인 영상(사용자 폰의 카톡 영상 등)은 **커밋·공개 URL 노출 금지**. `samples/*.mp4`, `out/`은 gitignore됨.
 - 수치는 실제로 잰 것만 말하고, 안 잰 건 "확인 안 함 / 추정"으로 표시.
-- 기본 브랜치 직접 푸시·머지·force-push 금지. 작업은 `claude/` 브랜치 + draft PR.
+- 작업은 기본 브랜치에 바로 커밋·푸시(위 '브랜치' 참고). force-push 는 하지 않음.
 - 커밋 트레일러: `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`
