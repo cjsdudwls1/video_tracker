@@ -57,6 +57,17 @@ button:disabled { opacity: .45; cursor: default; }
 pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
   padding: 10px; margin: 0; overflow-x: auto; white-space: pre; max-height: 320px; }
 .err { color: var(--accent); font-size: 13px; margin: 0; white-space: pre-wrap; }
+.seek { width: 100%; margin: 2px 0 0; accent-color: var(--accent); height: 28px; }
+.transport { display: grid; grid-template-columns: 1fr 1fr 1.6fr 1fr 1fr; gap: 6px; }
+.transport button { padding: 10px 4px; font-variant-numeric: tabular-nums; }
+.ptime { text-align: center; font-family: var(--f-mono); }
+.lbl small { font-size: 12px; opacity: .85; margin-left: 4px; }
+.trim { display: grid; grid-template-columns: 1fr 1fr 1.35fr; gap: 6px; }
+.trim button { padding: 10px 4px; white-space: nowrap; font-size: 14px; }
+#segFxStrength button[data-v="tier"] { flex: 1.7; }
+.fx { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+#beatStrip { width: 100%; height: 64px; display: block; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); touch-action: none; cursor: pointer; }
+#fxMsg { min-height: 1.2em; }
 @media (prefers-reduced-motion: reduce) { .progress > div { transition: none; } }
 </style>
 
@@ -122,9 +133,47 @@ pre#report { font-family: var(--f-mono); font-size: 12px; background: var(--bg);
       <button type="button" data-v="high">많이</button>
     </div>
     <div class="stage"><canvas id="preview" width="360" height="640" aria-label="미리보기"></canvas></div>
-    <div class="row">
+    <input type="range" id="seek" class="seek" min="0" max="1" step="any" value="0" aria-label="재생 위치">
+    <div class="transport">
+      <button type="button" id="back1s" aria-label="1초 뒤로">−1초</button>
+      <button type="button" id="prevF" aria-label="한 프레임 뒤로">◁</button>
       <button type="button" id="play">▶ 재생</button>
-      <span class="status" id="ptime">0:00</span>
+      <button type="button" id="nextF" aria-label="한 프레임 앞으로">▷</button>
+      <button type="button" id="fwd1s" aria-label="1초 앞으로">+1초</button>
+    </div>
+    <span class="status ptime" id="ptime">0:00</span>
+    <p class="lbl" id="l-trim">자르기 <small>재생하다 멈추고 눌러요</small></p>
+    <div class="row trim" role="group" aria-labelledby="l-trim">
+      <button type="button" id="trimA">여기부터</button>
+      <button type="button" id="trimB">여기까지</button>
+      <button type="button" id="trimReset">처음부터 끝까지</button>
+    </div>
+    <span class="status" id="trimLabel"></span>
+    <div id="fxBlock" class="fx" hidden>
+      <p class="lbl" id="l-fx">박자 효과 <small id="fxInfo"></small></p>
+      <canvas id="beatStrip" aria-label="박자 표시줄 (탭하면 그 위치로, 끌면 앞뒤로 이동)"></canvas>
+      <div class="row">
+        <button type="button" id="fxAdd">★ 여기에 효과</button>
+        <button type="button" id="fxDel">여기 효과 빼기</button>
+      </div>
+      <span class="status" id="fxMsg" role="status"></span>
+      <div class="seg" role="group" aria-labelledby="l-fx" id="segFxAuto">
+        <button type="button" data-v="none" aria-pressed="true">없음</button>
+        <button type="button" data-v="strong">센 박자만</button>
+        <button type="button" data-v="every">박자마다</button>
+      </div>
+      <p class="lbl" id="l-fxs">세기</p>
+      <div class="seg" role="group" aria-labelledby="l-fxs" id="segFxStrength">
+        <button type="button" data-v="light">약</button>
+        <button type="button" data-v="mid" aria-pressed="true">중</button>
+        <button type="button" data-v="strong">강</button>
+        <button type="button" data-v="tier">박자 세기대로</button>
+      </div>
+      <p class="lbl" id="l-fxk">종류</p>
+      <div class="seg" role="group" aria-labelledby="l-fxk" id="segFxKind">
+        <button type="button" data-v="punch" aria-pressed="true">줌</button>
+        <button type="button" data-v="both">줌+기울기</button>
+      </div>
     </div>
     <video id="src" playsinline muted preload="auto" hidden></video>
   </section>

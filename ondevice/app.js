@@ -1,12 +1,12 @@
 import { loadRuntime, analyze, makeDrafts, layoutPlan, drawCrop, exportVideo, outputSize, aspectNum } from "./pipeline.js";
 import { displayTransform } from "./media.js";
+import * as edit from "./edit.js";
 
 const $ = (id) => document.getElementById(id);
 const S = { file: null, A: null, targets: [], aspect: "9:16", framing: "normal", layout: "fill", draft: "mid", cur: null, plans: null, result: null, report: {}, playing: false };
 const PALETTE = ["#4287f5", "#f55742", "#42f587", "#f5d742", "#c842f5", "#42e6f5", "#f542b4", "#9aa2af", "#78c83c", "#ff8c00"];
 const color = (id) => PALETTE[(id - 1) % PALETTE.length];
 const fmt = (ms) => (ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`);
-const mmss = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 
 const roundAll = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.round(v)]));
 // long jobs die when the phone screen turns off; best effort, unsupported browsers just skip it
@@ -63,6 +63,7 @@ $("file").addEventListener("change", async (ev) => {
     setProgress("bar1", "st1", 1, `분석 완료 · ${fmt(A.timing.analyzeMs)} (영상 ${vidS.toFixed(0)}초) · ${big.length}명 찾음`);
     if (big.length > 3) S.targets = [];        // groups: let the dancer choose who to follow
     $("src").src = URL.createObjectURL(f);
+    edit.onAnalysed();
     setupPicker();
     $("s-target").hidden = false;
     if (S.targets.length) planAndShow(); else $("targetHint").textContent = `사람이 ${big.length}명이에요. 따라갈 사람(1~2명)을 탭해서 골라주세요.`;
@@ -157,12 +158,12 @@ function sizePreview() {
 }
 function drawPreview() {
   const v = $("src"), A = S.A; if (!A || !S.cur || !v.videoWidth) return;
-  const plan = S.cur, i = Math.min(Math.round(v.currentTime * A.mp4.fps), plan.cx.length - 1);
+  const plan = edit.view(), i = Math.min(edit.frameAt(v.currentTime), plan.cx.length - 1);
   const cv = $("preview"), ctx = cv.getContext("2d");
   // <video> already shows the display orientation in current browsers; fall back to rotating it
   const D = v.videoWidth === A.mp4.W ? [1, 0, 0, 1, 0, 0] : displayTransform(A.mp4);
-  drawCrop(ctx, v, D, A.mp4.W, A.mp4.H, { cx: plan.cx[i], cy: plan.cy[i], w: plan.w[i], h: plan.h[i] }, cv.width, cv.height);
-  $("ptime").textContent = `${mmss(v.currentTime)} / ${mmss(A.mp4.duration)}`;
+  drawCrop(ctx, v, D, A.mp4.W, A.mp4.H, { cx: plan.cx[i], cy: plan.cy[i], w: plan.w[i], h: plan.h[i], angle: plan.angle ? plan.angle[i] : 0 }, cv.width, cv.height);
+  edit.onDraw(v.currentTime);
 }
 $("src").addEventListener("loadeddata", drawPreview);
 $("src").addEventListener("seeked", drawPreview);
@@ -170,9 +171,10 @@ $("play").addEventListener("click", async () => {
   const v = $("src");
   if (S.playing) { v.pause(); S.playing = false; $("play").textContent = "▶ 재생"; return; }
   v.muted = false;
+  edit.beforePlay(v);
   try { await v.play(); } catch { v.muted = true; await v.play(); }
   S.playing = true; $("play").textContent = "❚❚ 멈춤";
-  const loop = () => { if (!S.playing) return; drawPreview(); if (v.ended) { S.playing = false; $("play").textContent = "▶ 재생"; return; } requestAnimationFrame(loop); };
+  const loop = () => { if (!S.playing) return; drawPreview(); if (edit.pastEnd(v) && !v.paused) v.pause(); if (v.ended || v.paused) { S.playing = false; $("play").textContent = "▶ 재생"; return; } requestAnimationFrame(loop); };
   loop();
 });
 
@@ -184,9 +186,10 @@ $("exportBtn").addEventListener("click", async () => {
   if (S.playing) $("play").click();
   await keepAwake();
   try {
-    const R = await exportVideo(S.A, S.cur, aspectOf(), ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`));
+    const R = await exportVideo(S.A, edit.view(), aspectOf(), ({ frac, fps }) => setProgress("bar2", "st2", frac, `만드는 중 ${Math.round(frac * 100)}% · 초당 ${fps.toFixed(0)}프레임`), { range: edit.trimFrames() });
     S.result = R;
     S.report.export = { draft: S.draft, aspect: aspectOf(), layout: S.layout, framing: S.framing, size: `${R.width}x${R.height}`, codec: R.codec, hw: R.hw, latency: R.latency, breakdownMs: roundAll(R.breakdownMs), totalMs: Math.round(R.ms), msPerVideoSecond: Math.round(R.ms / S.A.mp4.duration), mb: +(R.blob.size / 1e6).toFixed(1) };
+    Object.assign(S.report.export, edit.exportInfo(), { frames: R.frames, seconds: +R.seconds.toFixed(2), msPerVideoSecond: Math.round(R.ms / R.seconds) });
     setProgress("bar2", "st2", 1, `완료 · ${fmt(R.ms)} · ${R.width}×${R.height} · ${(R.blob.size / 1e6).toFixed(1)}MB`);
     $("result").src = URL.createObjectURL(R.blob);
     $("resultStage").hidden = false; $("saveBtn").hidden = false;
@@ -216,5 +219,6 @@ $("copyBtn").addEventListener("click", async () => {
   setTimeout(() => ($("copyBtn").textContent = "측정 결과 복사"), 2500);
 });
 
+edit.initEdit(S, { redraw: () => drawPreview(), replan: () => planAndShow(), report: () => renderReport() });
 window.__vt = S;           // for automated tests
 checkDevice();
